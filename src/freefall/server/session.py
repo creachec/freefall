@@ -12,7 +12,7 @@ from io import BytesIO
 from PIL import Image
 
 from .. import instant
-from ..audio.stt import make_stt
+from ..audio.stt import StreamingSTT, make_stt
 from ..brain import BrainConfig
 from ..commands import PIXELS
 from ..capture.ring import FrameRing
@@ -50,6 +50,82 @@ def _point(value) -> tuple[float, float] | None:
     return float(x), float(y)
 
 
+class _SessionSTTStream:
+    """Bridges synchronous media() PCM chunks into an async StreamingSession."""
+
+    def __init__(self, stream, loop: asyncio.AbstractEventLoop):
+        self._stream = stream
+        self._queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._finals: list[str] = []
+        self._last_partial = ""
+        self._failed = False
+        self._closed = False
+        self._sender = loop.create_task(self._send_loop())
+        self._reader = loop.create_task(self._read_loop())
+
+    def feed(self, pcm: bytes) -> None:
+        if not self._closed and not self._failed and pcm:
+            self._queue.put_nowait(pcm)
+
+    async def _send_loop(self) -> None:
+        try:
+            while True:
+                item = await self._queue.get()
+                if item is None:
+                    await self._stream.finish()
+                    return
+                await self._stream.send(item)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._failed = True
+
+    async def _read_loop(self) -> None:
+        try:
+            async for ev in self._stream.events():
+                if ev.is_final:
+                    if ev.text:
+                        self._finals.append(ev.text)
+                    self._last_partial = ""
+                elif ev.text:
+                    self._last_partial = ev.text
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._failed = True
+
+    async def finish(self) -> str:
+        if not self._closed:
+            self._closed = True
+            self._queue.put_nowait(None)
+        try:
+            await asyncio.wait_for(asyncio.gather(self._sender, self._reader), timeout=10.0)
+        finally:
+            await self.aclose()
+        if self._failed:
+            return ""
+        parts = [*self._finals, *([self._last_partial] if self._last_partial else [])]
+        return " ".join(parts).strip()
+
+    def cancel(self) -> None:
+        self._closed = True
+        for task in (self._sender, self._reader):
+            if not task.done():
+                task.cancel()
+        try:
+            asyncio.get_running_loop().create_task(self._stream.close())
+        except RuntimeError:
+            pass
+
+    async def aclose(self) -> None:
+        self._closed = True
+        for task in (self._sender, self._reader):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(self._sender, self._reader, return_exceptions=True)
+        await self._stream.close()
+
+
 class Session:
     def __init__(self, cfg, ws=None):
         self.ws = ws
@@ -65,6 +141,7 @@ class Session:
         self.serial = 0
         self.pending = {}
         self.audio = bytearray()
+        self._stt_stream = None
         self.job = None
         self.current = None
         self.stopping = False
@@ -212,8 +289,10 @@ class Session:
         if kind == 2:
             if len(payload) % 2 or len(self.audio) + len(payload) > 24000 * 2 * 120:
                 self.audio.clear()
+                self._abort_stt_stream()
                 raise ValueError("invalid or oversized PCM16")
             self.audio.extend(payload)
+            self._feed_stt_stream(payload)
             return
         if kind != 1 or (self.ring.newest() and seq <= self.ring.seq):
             raise ValueError("invalid frame kind or sequence")
@@ -259,9 +338,44 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm, *, pointer=None):
+    def _feed_stt_stream(self, payload: bytes) -> None:
+        """Stream incoming 24 kHz PCM chunks directly to a StreamingSTT backend
+        while the user is still holding the talk shortcut."""
+        if not payload:
+            return
         try:
-            text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._stt_stream is None:
+            try:
+                stt = make_stt(self.cfg.stt, self.cfg)
+            except Exception:
+                return
+            if not isinstance(stt, StreamingSTT):
+                return
+            try:
+                stream = stt.open_stream(24000)
+            except Exception:
+                return
+            self._stt_stream = _SessionSTTStream(stream, loop)
+        self._stt_stream.feed(payload)
+
+    def _abort_stt_stream(self) -> None:
+        bridge, self._stt_stream = self._stt_stream, None
+        if bridge is not None:
+            bridge.cancel()
+
+    async def listen(self, pcm, stream_bridge=None, *, pointer=None):
+        try:
+            text = ""
+            if stream_bridge is not None:
+                try:
+                    text = await stream_bridge.finish()
+                except Exception:
+                    text = ""
+            if not text.strip():
+                text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
             if text.strip() and not self.guard_tripped():
                 await self.start(text, pointer=pointer)
         except Exception as exc:
@@ -302,8 +416,9 @@ class Session:
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
+                bridge, self._stt_stream = self._stt_stream, None
                 self.transcription = asyncio.create_task(
-                    self.listen(bytes(self.audio), pointer=_point(d.get("pointer")))
+                    self.listen(bytes(self.audio), bridge, pointer=_point(d.get("pointer")))
                 )
                 self.audio.clear()
             case "input.text.append":
@@ -614,6 +729,7 @@ class Session:
             raise ValueError("live session failed to start")
         self.live = agent
         self.audio.clear()
+        self._abort_stt_stream()
         await self.emit("live.state", on=True, provider=backend.name, fps=backend.max_fps, audio_rate=24000)
         await self.label("Listening")
 
@@ -674,6 +790,7 @@ class Session:
     async def stop(self, notify=True):
         self.stopping = True
         self.audio.clear()
+        self._abort_stt_stream()
         if self.live is not None:
             self.live.cancel_tools()
         self.fresh_after = self.clock.now()

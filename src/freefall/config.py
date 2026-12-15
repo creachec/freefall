@@ -30,6 +30,8 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openrouter": ["OPENROUTER_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
+    "ws-stt": ["FREEFALL_WS_STT_KEY", "OPENAI_COMPATIBLE_API_KEY"],
+    "streaming-stt": ["FREEFALL_WS_STT_KEY", "OPENAI_COMPATIBLE_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
@@ -45,6 +47,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
     "openai-compatible": "http://localhost:8000/v1",
+    "deepgram": "https://api.deepgram.com/v1",
+    "ws-stt": "http://localhost:8000/v1/audio/stream",
+    "streaming-stt": "http://localhost:8000/v1/audio/stream",
 }
 
 FREEFALL_ENVS = {

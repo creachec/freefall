@@ -1,10 +1,11 @@
-"""Audio: sources (WAV, mic), energy VAD, pluggable STT, voice pipeline."""
+"""Audio: sources (WAV, mic), energy VAD, pluggable STT (batch and streaming), voice pipeline."""
 from .sources import mic_chunks, read_wav, wav_chunks, write_wav
-from .stt import FakeSTT, make_stt
+from .stt import FakeSTT, FakeStreamingSTT, StreamingSTT, StreamingSession, TranscriptChunk, make_stt
 from .vad import EnergyVAD, rms_dbfs
 from .voice import VoiceEvent, VoicePipeline
 
 __all__ = [
-    "EnergyVAD", "FakeSTT", "VoiceEvent", "VoicePipeline", "make_stt", "mic_chunks",
+    "EnergyVAD", "FakeSTT", "FakeStreamingSTT", "StreamingSTT", "StreamingSession",
+    "TranscriptChunk", "VoiceEvent", "VoicePipeline", "make_stt", "mic_chunks",
     "read_wav", "rms_dbfs", "wav_chunks", "write_wav",
 ]

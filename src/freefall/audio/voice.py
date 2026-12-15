@@ -16,7 +16,7 @@ from typing import AsyncIterator, Awaitable, Callable
 
 from ..decide import base as dq
 from ..decide.base import Decider
-from .stt import STT
+from .stt import STT, StreamingSTT
 from .vad import EnergyVAD
 
 INTENT_COMPLETE = dq.Question(
@@ -76,6 +76,8 @@ class VoicePipeline:
             await r
 
     async def run(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:
+        if isinstance(self.stt, StreamingSTT):
+            return await self._run_streaming(chunks)
         start = time.monotonic()
         vad: EnergyVAD | None = None
         last_partial = 0.0
@@ -142,14 +144,94 @@ class VoicePipeline:
                 pending.cancel()
                 await asyncio.gather(pending, return_exceptions=True)
 
-    async def _final(self, pcm: bytes, rate: int, start: float) -> None:
-        t0 = time.perf_counter()
+    async def _run_streaming(self, chunks: AsyncIterator[tuple[bytes, int]]) -> list[VoiceEvent]:
+        """True streaming ASR path: push PCM chunks as they arrive without
+        re-uploading growing WAV buffers every `partial_every_s`."""
+        start = time.monotonic()
+        self._fired = False
+        session = None
+        reader: asyncio.Task | None = None
+        pending: asyncio.Task | None = None
+        pending_fired = False
+        finals: list[str] = []
+        last_partial = ""
+
+        async def check_intent(text: str) -> None:
+            nonlocal pending_fired
+            p, dms = await self._addressed(text, partial=True)
+            if p is not None and p >= self.act_threshold and not self._fired:
+                self._fired = True
+                pending_fired = True
+                self.events.append(VoiceEvent("intent", text, time.monotonic() - start, p, 0.0, dms))
+                await self._emit(self.on_intent, text)
+
+        async def flush_utterance() -> None:
+            nonlocal pending, last_partial
+            full = " ".join([*finals, *([last_partial] if last_partial else [])]).strip()
+            finals.clear()
+            last_partial = ""
+            if pending is not None and not pending_fired:
+                if pending.done():
+                    await pending
+                else:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+                pending = None
+            if full:
+                await self._emit_final_text(full, start, stt_ms=0.0)
+            self._fired = False
+
+        async def consume() -> None:
+            nonlocal pending, pending_fired, last_partial
+            assert session is not None
+            try:
+                async for ev in session.events():
+                    if ev.is_final:
+                        if ev.text:
+                            finals.append(ev.text)
+                        last_partial = ""
+                        if ev.speech_final:
+                            await flush_utterance()
+                    elif ev.text:
+                        last_partial = ev.text
+                        live = " ".join([*finals, last_partial]).strip()
+                        self.events.append(VoiceEvent("partial", live, time.monotonic() - start))
+                        if (
+                            not self._fired
+                            and len(live.split()) >= self.min_words_for_intent
+                            and (pending is None or pending.done())
+                        ):
+                            pending_fired = False
+                            pending = asyncio.create_task(check_intent(live))
+            except Exception as exc:
+                self.events.append(VoiceEvent("ignored", f"stt failed: {exc}", time.monotonic() - start))
+
         try:
-            text = await self.stt.transcribe(pcm, rate)
-        except Exception as exc:
-            self.events.append(VoiceEvent("ignored", f"stt failed: {exc}", time.monotonic() - start))
-            return
-        stt_ms = (time.perf_counter() - t0) * 1000
+            async for pcm, rate in chunks:
+                if not pcm:
+                    continue
+                if session is None:
+                    session = self.stt.open_stream(rate)
+                    reader = asyncio.create_task(consume())
+                await session.send(pcm)
+            if session is not None:
+                await session.finish()
+            if reader is not None:
+                await reader
+            if finals or last_partial:
+                await flush_utterance()
+            if pending is not None:
+                await pending
+            return self.events
+        finally:
+            for t in (pending, reader):
+                if t is not None and not t.done():
+                    t.cancel()
+                    await asyncio.gather(t, return_exceptions=True)
+            if session is not None:
+                await session.close()
+
+    async def _emit_final_text(self, text: str, start: float, *, stt_ms: float) -> None:
         if not text:
             return
         fired = self._fired
@@ -163,3 +245,13 @@ class VoicePipeline:
                 self._fired = True
                 await self._emit(self.on_intent, text)
             await self._emit(self.on_final, text)
+
+    async def _final(self, pcm: bytes, rate: int, start: float) -> None:
+        t0 = time.perf_counter()
+        try:
+            text = await self.stt.transcribe(pcm, rate)
+        except Exception as exc:
+            self.events.append(VoiceEvent("ignored", f"stt failed: {exc}", time.monotonic() - start))
+            return
+        stt_ms = (time.perf_counter() - t0) * 1000
+        await self._emit_final_text(text, start, stt_ms=stt_ms)
