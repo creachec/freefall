@@ -9,6 +9,7 @@ $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 $CargoToml = Join-Path $RepoRoot "clients\Cargo.toml"
 $env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "C:\ff-target" }
 $env:FREEFALL_PYTHON = $VenvPy
+$env:PYTHONUTF8 = "1"
 
 if (-not (Test-Path $VenvPy)) {
     throw "Python virtualenv missing at $VenvPy. Run uv venv --python 3.12 .venv && uv pip install --python .venv\Scripts\python.exe -e '.[dev,voice]'"
