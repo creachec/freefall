@@ -20,8 +20,10 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 
     def payload(self, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
         p = super().payload(messages, images, max_tokens)
-        # Keep latency low: no reasoning tokens unless the model requires them.
+        # Keep latency low: no reasoning tokens unless the model requires them,
+        # and route to the highest-throughput upstream provider.
         p["reasoning"] = {"enabled": False}
+        p["provider"] = {"sort": "throughput"}
         p["usage"] = {"include": True}
         return p
 

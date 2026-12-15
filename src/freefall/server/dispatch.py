@@ -42,13 +42,24 @@ def stale(cmd, frame, latest, now):
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+    box = (
+        max(0, min(x, u) - 8),
+        max(0, min(y, v) - 8),
+        min(frame.width, max(x, u) + 9),
+        min(frame.height, max(y, v) + 9),
+    )
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
+            return im.crop(box).convert("RGB").tobytes()
 
-    return pixels(frame) != pixels(latest)
+    a, b = pixels(frame), pixels(latest)
+    if not a or len(a) != len(b):
+        return True
+    # Tolerate minor lossy JPEG re-encoding jitter and blinking text carets;
+    # only mark stale when pixels around the target meaningfully changed.
+    mad = sum(abs(x1 - x2) for x1, x2 in zip(a, b)) / len(a)
+    return mad > 18.0
 
 
 class WireGate(SafetyGate):

@@ -93,6 +93,7 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert seen[0].url.host == "openrouter.ai" and seen[0].headers["authorization"] == "Bearer o"
     assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
     assert body["reasoning"] == {"enabled": False}
+    assert body["provider"] == {"sort": "throughput"}
     local = get_provider("ollama:llava", cfg)
     collect(local, images=())
     assert seen[1].url.host == "localhost" and seen[1].url.port == 11434
