@@ -301,6 +301,9 @@ impl<T: Transport> Client<T> {
         if line.is_element() {
             return self.run_element(c, &line);
         }
+        if let Line::Open { target } = &line {
+            return self.open(target);
+        }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self.frames.iter().find(|(s, _)| *s == seq).map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
@@ -310,6 +313,22 @@ impl<T: Transport> Client<T> {
         }
         let via = self.b.input.post(&events, self.cfg.mode, target)?;
         Ok(json!({ "via": via }))
+    }
+
+    /// `open "name"`: no input events. A session with a target app opens only
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
+    /// have no launcher yet, so acting says so instead of acknowledging it.
+    fn open(&self, name: &str) -> Result<Value, String> {
+        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
+            && app(name) != app(target)
+        {
+            return Err("off_target_app".into());
+        }
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        }
+        Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

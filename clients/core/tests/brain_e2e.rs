@@ -109,6 +109,24 @@ fn dry_run_demo_with_the_real_brain_posts_nothing() {
 }
 
 #[test]
+fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
+    use freefall_client_core::runner::{Args, parse_args, run};
+
+    let Some(b) = brain() else { return };
+    let mut args = parse_args(&["--fake".into(), "--brain".into(), b.url.clone()]).unwrap();
+    let request = |args: &Args| run("freefall-test/0.1", args, fakes::backends(None).0);
+    args.seconds = 0;
+    assert!(request(&args).is_ok());
+    args.text = Some("show me a dry run".into());
+    assert_eq!(request(&args).unwrap_err(), "timed out before the task ended");
+
+    // A typed click has no pointer. The brain stops this instant task before it can act.
+    args.text = Some("click".into());
+    args.seconds = 5;
+    assert_eq!(request(&args).unwrap_err(), "task stopped");
+}
+
+#[test]
 fn the_binaries_runner_finishes_the_demo() {
     let Some(b) = brain() else { return };
     let args: Vec<String> = ["--fake", "--brain", &b.url, "--text", "show me a dry run", "--seconds", "20"]
