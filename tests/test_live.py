@@ -542,3 +542,47 @@ def test_live_agent_cancels_inflight_tool_on_tool_cancel():
         await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_local_live_agent_prefills_vision_on_vad_start_and_dispatches():
+    import struct
+    from freefall.capture.ring import FrameRing
+    from freefall.live.local_live import LocalLiveAgent
+    from freefall.types import Frame
+
+    class StubSession:
+        def __init__(self):
+            self.cfg = Config(provider="fake:ok", stt="fake:open safari", live_provider="local")
+            self.ring = FrameRing()
+            self.ring.push(Frame(b"\xff\xd8jpeg", 800, 600, 0.0))
+            self.job = None
+            self.emitted = []
+            self.started = []
+
+        async def label(self, text):
+            self.emitted.append(("label", text))
+
+        async def emit(self, kind, **data):
+            self.emitted.append((kind, data))
+
+        async def start(self, text):
+            self.started.append(text)
+
+    async def go():
+        sess = StubSession()
+        agent = LocalLiveAgent(sess, silence_ms=100, partial_every_s=10.0)
+        # 150ms of loud 24kHz PCM16 speech followed by 200ms of silence
+        loud = struct.pack("<h", 12000) * int(24000 * 0.15)
+        quiet = b"\x00\x00" * int(24000 * 0.20)
+        for off in range(0, len(loud), 4800):
+            agent.feed_audio(loud[off:off + 4800])
+        for off in range(0, len(quiet), 4800):
+            agent.feed_audio(quiet[off:off + 4800])
+        await asyncio.sleep(0.15)
+        await agent.close()
+        return sess, agent
+
+    sess, agent = asyncio.run(go())
+    # Speculative vision prefill fired on VAD(start) with 1 image and max_tokens=1
+    assert agent._provider.calls and agent._provider.calls[0]["images"] == 1
+    assert sess.started == ["open"] or any("open" in s for s in sess.started)

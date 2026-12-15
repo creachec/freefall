@@ -580,11 +580,21 @@ class Session:
     # ------------------------------------------------------------- live mode
     async def live_start(self, provider=None):
         from ..live import LiveAgent, ProviderGrounder, Resolver, make_backend
+        from ..live.local_live import LocalLiveAgent
 
         if self.live is not None or self.guard_tripped():
             return
         cfg = self.cfg
-        backend = make_backend(provider or cfg.live_provider, cfg, silence_ms=cfg.live_silence_ms)
+        spec = provider or cfg.live_provider
+        if spec == "local" or spec.startswith("local:"):
+            agent = LocalLiveAgent(self, silence_ms=max(350, int(cfg.live_silence_ms)))
+            await agent.start()
+            self.live = agent
+            self.audio.clear()
+            await self.emit("live.state", on=True, provider=agent.backend.name, fps=agent.backend.max_fps, audio_rate=24000)
+            await self.label("Listening")
+            return
+        backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
         grounder = None
         if cfg.grounder:
             try:
