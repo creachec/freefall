@@ -49,16 +49,64 @@ def test_key_map_covers_shared_key_names():
     assert W.VK_NAMES["escape"] == 0x1B and W.VK_NAMES["return"] == 0x0D
 
 
+@pytest.mark.parametrize("key, label", [
+    ("return", "return=0x0d"),
+    ("a", "a=0x41"),
+    ("backspace", "delete=0x08"),
+    ("win", "cmd=0x5b"),
+    ("rightalt", "rightoption=0xa5"),
+    ("fn", "fn"),
+])
+def test_windows_key_descriptions(monkeypatch, key, label):
+    from freefall.act import events
+    from freefall.act.keys import KEY_CODES
+    from freefall.commands import parse_line
+
+    monkeypatch.setattr(events, "sys", SimpleNamespace(platform="win32"), raising=False)
+    down, up = events.plan_events(parse_line(f"press {key}"), None, events.HeldState())
+    assert down.describe() == f"key_down({label})"
+    assert up.describe() == f"key_up({label})"
+    assert down.keycode == up.keycode == KEY_CODES[down.key]
+
+
+def test_macos_key_descriptions_keep_quartz_codes_and_flags(monkeypatch):
+    from freefall.act import events
+    from freefall.commands import parse_line
+
+    monkeypatch.setattr(events, "sys", SimpleNamespace(platform="darwin"), raising=False)
+    chord = events.plan_events(parse_line("press cmd+return"), None, events.HeldState())
+    assert [e.describe() for e in chord] == [
+        "key_down(cmd=0x37) flags=0x100000", "key_down(return=0x24) flags=0x100000",
+        "key_up(return=0x24) flags=0x100000", "key_up(cmd=0x37)",
+    ]
+
+
 def test_normalize_absolute_handles_multi_monitor_and_clamps():
     from freefall.act.windows import normalize_absolute
 
     assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (0, 0)
     assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (65535, 65535)
-    assert normalize_absolute(0, 0, -1920, -200, 3200, 1280) == (
-        round(1920 * 65535 / 3199),
-        round(200 * 65535 / 1279),
-    )
+    x, y = normalize_absolute(0, 0, -1920, -200, 3200, 1280)
+    assert (x * 3200 // 65536, y * 1280 // 65536) == (1920, 200)
     assert normalize_absolute(-9999, 9999, 0, 0, 1920, 1080) == (0, 65535)
+
+
+@pytest.mark.parametrize("span", [1, 2, 1366, 1920, 3840, 65536])
+def test_absolute_coordinates_land_in_the_requested_pixel(span):
+    from freefall.act.windows import normalize_absolute
+
+    for pixel in range(span):
+        # Pixel centers from Mapping.to_global and integer positions, with a negative origin.
+        x, y = normalize_absolute(pixel - 1920 + 0.5, pixel, -1920, 0, span, span)
+        assert x * span // 65536 == y * span // 65536 == pixel
+
+
+@pytest.mark.parametrize("span", [0, -1, 65537])
+def test_absolute_coordinates_require_an_addressable_desktop(span):
+    from freefall.act.windows import normalize_absolute
+
+    with pytest.raises(ValueError):
+        normalize_absolute(0, 0, 0, 0, span, 1080)
 
 
 def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
@@ -72,8 +120,7 @@ def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
     inp = sent[0][0]
     assert inp.type == W.INPUT_MOUSE
     assert inp.mi.dwFlags == (W.MOUSEEVENTF_MOVE | W.MOUSEEVENTF_ABSOLUTE | W.MOUSEEVENTF_VIRTUALDESK)
-    assert inp.mi.dx == round(959.5 * 65535 / 1919)
-    assert inp.mi.dy == round(539.5 * 65535 / 1079)
+    assert (inp.mi.dx * 1920 // 65536, inp.mi.dy * 1080 // 65536) == (959, 539)
     assert inp.mi.dwExtraInfo == OUR_TAG
 
 

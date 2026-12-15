@@ -1,5 +1,6 @@
 """A failed bench client start must not leak the log file or the child."""
 import asyncio
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,15 @@ class _Hub:
 
 
 def test_client_up_closes_the_log_and_reaps_the_child_when_it_never_connects(tmp_path, monkeypatch):
-    fake = tmp_path / "freefall"
-    fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
-    fake.chmod(0o755)
+    if sys.platform == "win32":
+        # A POSIX shell script cannot be started as a Windows executable. Python
+        # exits at once on the unknown arguments, which is all this test needs:
+        # a client process that exits without connecting.
+        fake = Path(sys.executable)
+    else:
+        fake = tmp_path / "freefall"
+        fake.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+        fake.chmod(0o755)
     bench = Bench(Config(), freefall=fake, fixture=tmp_path, out_dir=tmp_path)
     bench.hub = _Hub()
 

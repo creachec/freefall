@@ -59,6 +59,28 @@ def test_windows_delete_and_backspace_are_distinct():
         assert [windows.VK_NAMES[e.key] for e in events] == [vk, vk]
 
 
+@pytest.mark.parametrize("spoken, expected, vk, confirm", [
+    ("Backspace", "backspace", 0x08, False),
+    ("ctrl+bksp", "control+backspace", 0x08, False),
+    ("shift backspace", "shift+backspace", 0x08, False),
+    ("delete", "forwarddelete", 0x2E, False),
+    ("shift del", "shift+forwarddelete", 0x2E, True),
+    ("rightshift delete", "rightshift+forwarddelete", 0x2E, True),
+])
+def test_instant_press_preserves_delete_direction(spoken, expected, vk, confirm):
+    from freefall import instant
+
+    intent = instant.match("press " + spoken)
+    line, = instant.plan(intent, 640, 400)
+    assert line == "press " + expected
+    cmd = parse_line(line)
+    assert cmd.args["keys"] == list(intent.keys)
+    events = plan_events(cmd, None, HeldState())
+    assert [windows.VK_NAMES[e.key] for e in events if e.key not in keys.MODIFIERS] == [vk, vk]
+    verdict = gate.SafetyGate().rule_check(cmd)
+    assert (verdict.action if verdict else None) == ("confirm" if confirm else None)
+
+
 def test_windows_prompt_preserves_coordinate_space_and_pointer():
     text = prompt.system_prompt("norm1000", pointer=True)
     assert "Windows" in text and "ctrl+l" in text and "alt+tab" in text

@@ -291,8 +291,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
         if path is None and not p.is_file():
             continue
         try:
-            with p.open("rb") as fh:
-                data = tomllib.load(fh)
+            # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
+            data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
                 data = _untrusted(data)
             _apply(cfg, data)

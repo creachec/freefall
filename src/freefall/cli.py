@@ -367,8 +367,10 @@ def chatgpt_plan_check(cfg: Config, find=None, status=None) -> tuple[str, str | 
     codex = (find or chatgpt.find_codex)(cfg)
     selected = split_spec(cfg.provider)[0] in ("chatgpt", "codex")
     if not codex:
-        if issue := chatgpt.ownership_issue():
-            return "Codex CLI not found (ownership checks unavailable)", issue if selected else None
+        if chatgpt.ownership_issue():
+            line = "Codex CLI lookup skipped (file ownership checks unavailable on this platform)"
+            fix = "Freefall cannot verify Codex CLI file ownership. Choose another provider."
+            return line, fix if selected else None
         return ("Codex CLI not found (optional: lets Freefall use your ChatGPT plan, provider chatgpt:)",
                 chatgpt.INSTALL_HINT if selected else None)
     state = (status or chatgpt.login_status)(codex)

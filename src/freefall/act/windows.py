@@ -6,6 +6,7 @@ tell agent input from real user input, like kCGEventSourceUserData on macOS.
 from __future__ import annotations
 
 import ctypes
+import math
 import time
 from ctypes import wintypes
 
@@ -97,10 +98,16 @@ def normalize_absolute(x: float, y: float, left: int, top: int, width: int, heig
     """Virtual-screen pixel -> SendInput ABSOLUTE 0..65535 coordinates."""
 
     def axis(value: float, origin: int, span: int) -> int:
-        if span <= 1:
+        if not 1 <= span <= 65536:
+            raise ValueError("desktop size outside the Windows absolute pointer range")
+        pixel = math.floor(value) - origin
+        if pixel <= 0 or span == 1:
             return 0
-        scaled = round((value - origin) * 65535 / (span - 1))
-        return max(0, min(65535, int(scaled)))
+        if pixel >= span - 1:
+            return 65535
+        # SendInput maps a code to floor(code * span / 65536). Aim at the
+        # pixel center, rounding ties down as in clients/windows/src/keys.rs.
+        return math.ceil((pixel + 0.5) * 65536 / span - 0.5)
 
     return axis(x, left, width), axis(y, top, height)
 

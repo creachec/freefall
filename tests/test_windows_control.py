@@ -11,6 +11,7 @@ import sys
 from contextlib import asynccontextmanager
 
 import pytest
+from websockets.asyncio.server import serve as ws_serve
 
 from freefall import server
 from freefall.config import Config
@@ -74,7 +75,7 @@ def test_windows_serve_and_bridge_end_to_end(monkeypatch, tmp_path):
 
         @asynccontextmanager
         async def capture_port(*args, **kwargs):
-            async with server.listen(*args, **kwargs) as listener:
+            async with ws_serve(*args, **kwargs) as listener:
                 ready.set_result(listener.sockets[0].getsockname()[1])
                 yield listener
 
