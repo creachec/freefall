@@ -83,3 +83,32 @@ The raw tree must mark the password field secure. The filtered table must
 contain Message, Apply and Ready, with Message as its only editable field.
 The static Password label can remain. No screen capture, network, model
 or simulated keyboard or mouse input is involved.
+
+## Spoken replies
+
+Windows speaks each `say` line with local SAPI voices. Use `--tts off`
+for text only. Replies still print if no voice is available. Linux stays
+silent until it has a speech backend.
+
+If both US English and Simplified Chinese voices are installed and one is
+the default, the client chooses one voice per line. Lines with Han characters
+use Chinese, including names like Freefall in a Chinese sentence. Lines with
+only ASCII letters and no other script use English. Other scripts keep the
+default voice. This does not change Windows settings.
+
+`--fake` stays silent by default. To hear two replies without capturing
+the desktop or posting input, start the scripted brain in one terminal.
+Run the second command in another terminal, replacing `PORT` with the
+number the brain printed.
+
+```powershell
+$env:FREEFALL_FAKE_SCRIPT_FILE = (Resolve-Path clients/core/fixtures/speech.txt).Path
+python clients/scripts/fake_brain.py --provider fake:speech --data-dir .scratch/fake-brain
+cargo run --locked --manifest-path clients/Cargo.toml -p freefall-windows -- --fake --tts system --brain ws://127.0.0.1:PORT/v1/session --text "two replies"
+```
+
+During playback, press Escape twice within one second to stop the task
+and discard queued speech. The CLI checks the console buffer for Escape
+transitions without consuming input. In the background or with redirected
+input, it samples Escape alone and can miss very short taps. It installs
+no global hook. A new request also interrupts the previous reply.

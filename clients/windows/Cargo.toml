@@ -45,4 +45,8 @@ windows = { workspace = true, features = [
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",
+  # Local speech and double Escape during playback.
+  "Win32_Media_Speech",
+  "Win32_System_Console",
+  "Win32_UI_Input_KeyboardAndMouse",
 ] }

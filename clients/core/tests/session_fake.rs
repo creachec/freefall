@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use freefall_client_core::fakes::{self, FakeHandles};
+use freefall_client_core::fakes::SpeechCall::{Speak, Stop};
+use freefall_client_core::fakes::{self, FakeHandles, FakeSpeech, SpeechCalls};
 use freefall_client_core::media;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
@@ -212,4 +213,148 @@ fn client_state_never_names_another_app() {
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
+}
+
+fn spoken_session() -> (Client<MemTransport>, Brain, SpeechCalls) {
+    let (client, brain, _) = session(Mode::DryRun, false);
+    let voice = FakeSpeech::default();
+    let calls = voice.calls.clone();
+    (client.with_speech(Some(Box::new(voice))), brain, calls)
+}
+
+#[test]
+fn double_escape_cancels_speech_and_silences_late_replies() {
+    let (mut c, mut brain, calls) = spoken_session();
+    for text in ["playing", "queued"] {
+        brain.say("say", json!({"text": text}));
+        c.pump(T).unwrap();
+    }
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(calls.borrow().len(), 2);
+    assert_eq!(c.on_user_event(esc(1.4)).unwrap(), Decision::KillAll);
+    brain.say("say", json!({"text": "late"}));
+    c.pump(T).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [Speak("playing".into()), Speak("queued".into()), Stop]
+    );
+    assert_eq!(c.said, ["playing", "queued", "late"]);
+}
+
+#[test]
+fn say_keeps_the_original_text_and_queues_only_nonempty_lines_once() {
+    let (mut c, mut brain, calls) = spoken_session();
+    let lines = ["", " \n\t", "  Hello 你好 🪂 ", "<voice>again</voice>"];
+    for text in lines {
+        brain.say("say", json!({"text": text}));
+        c.pump(T).unwrap();
+    }
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id":"c", "line":"say \"Hello 你好 🪂\""}]),
+    );
+    assert_eq!(c.said, lines);
+    assert_eq!(
+        *calls.borrow(),
+        [Speak("Hello 你好 🪂".into()), Speak(lines[3].into())]
+    );
+}
+
+#[test]
+fn a_new_request_and_a_disconnect_cancel_speech() {
+    let (mut c, mut brain, calls) = spoken_session();
+    brain.say("say", json!({"text": "first"}));
+    c.pump(T).unwrap();
+    c.send_text("next").unwrap();
+    assert_eq!(brain.expect("input.text.append")["text"], "next");
+    assert_eq!(*calls.borrow(), [Speak("first".into()), Stop]);
+    brain.say("say", json!({"text": "second"}));
+    c.pump(T).unwrap();
+    drop(brain);
+    assert!(c.pump(T).is_err());
+    drop(c);
+    assert_eq!(
+        *calls.borrow(),
+        [Speak("first".into()), Stop, Speak("second".into()), Stop]
+    );
+}
+
+#[test]
+fn only_a_stop_for_the_current_task_interrupts_the_reply() {
+    let (mut c, mut brain, calls) = spoken_session();
+    let task = |id, state: &str| json!({"task_id":id, "state":state, "title":"test"});
+    brain.say("task.updated", task(2, "active"));
+    brain.say("say", json!({"text": "reply"}));
+    brain.say("task.updated", task(1, "stopped"));
+    brain.say("task.updated", task(2, "stopped"));
+    brain.say("say", json!({"text": "late"}));
+    brain.say("task.updated", task(3, "active"));
+    brain.say("say", json!({"text": "new reply"}));
+    for _ in 0..3 {
+        c.pump(T).unwrap();
+    }
+    assert_eq!(*calls.borrow(), [Speak("reply".into())]);
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(c.said, ["reply", "late"]);
+    assert_eq!(*calls.borrow(), [Speak("reply".into()), Stop]);
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [Speak("reply".into()), Stop, Speak("new reply".into())]
+    );
+}
+
+#[test]
+fn a_new_active_task_cancels_speech_once() {
+    let (mut c, mut brain, calls) = spoken_session();
+    let active = |id| json!({"task_id": id, "state":"active", "title":"test"});
+    brain.say("task.updated", active(1));
+    brain.say("say", json!({"text": "first"}));
+    brain.say("task.updated", active(1));
+    brain.say("task.updated", active(2));
+    brain.say("say", json!({"text": "second"}));
+    for _ in 0..3 {
+        c.pump(T).unwrap();
+    }
+    assert_eq!(*calls.borrow(), [Speak("first".into())]);
+    c.pump(T).unwrap();
+    c.pump(T).unwrap();
+    assert_eq!(
+        *calls.borrow(),
+        [Speak("first".into()), Stop, Speak("second".into())]
+    );
+}
+
+#[test]
+fn no_voice_or_a_failed_line_never_loses_text_or_ends_the_session() {
+    for available in [false, true] {
+        let (client, other) = mem_pair();
+        let mut brain = Brain(other);
+        let voice = FakeSpeech {
+            fail_next: true,
+            ..Default::default()
+        };
+        let calls = voice.calls.clone();
+        let mut c = Client::new(ClientConfig::new("test"), client, fakes::backends(None).0)
+            .with_speech(available.then_some(Box::new(voice)));
+        for text in ["one", "two"] {
+            brain.say("say", json!({"text": text}));
+            c.pump(T).unwrap();
+        }
+        assert_eq!(c.said, ["one", "two"]);
+        drop(c);
+        if available {
+            assert_eq!(*calls.borrow(), [Speak("two".into()), Stop]);
+        } else {
+            assert!(calls.borrow().is_empty());
+        }
+    }
 }

@@ -3,12 +3,13 @@
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
 //!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--tts system|off]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
-//! scripted accessibility tree, input recorder): nothing on this machine is
-//! captured or touched. Without `--fake` the OS backends are used once they
-//! exist. A headless client denies every confirmation.
+//! scripted accessibility tree, input recorder) and stays silent by default.
+//! `--fake --tts system` opts into local playback and Escape cancellation.
+//! A headless client denies every confirmation.
 
 use std::time::{Duration, Instant};
 
@@ -16,8 +17,14 @@ use crate::backend::{Backends, Capture};
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
+use crate::safety::{UserEvent, UserEventKind};
 use crate::session::{Client, ClientConfig};
 use crate::transport::{Transport, WsTransport};
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tts {
+    System,
+    Off,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -27,10 +34,19 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    pub tts: Option<Tts>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { brain: DEFAULT_BRAIN_URL.into(), text: None, mode: Mode::DryRun, private: None, fake: false, seconds: 30 };
+    let mut a = Args {
+        brain: DEFAULT_BRAIN_URL.into(),
+        text: None,
+        mode: Mode::DryRun,
+        private: None,
+        fake: false,
+        seconds: 30,
+        tts: None,
+    };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -41,6 +57,13 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--tts" => {
+                a.tts = Some(match value()?.as_str() {
+                    "system" => Tts::System,
+                    "off" => Tts::Off,
+                    _ => return Err("tts is system or off".into()),
+                });
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -54,13 +77,39 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N] [--tts system|off]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 
-pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
+impl Args {
+    fn system_speech(&self) -> bool {
+        self.tts == Some(Tts::System) || (!self.fake && self.tts.is_none())
+    }
+}
+
+/// Feed distinct down edges into the existing one-second kill switch.
+fn escapes(c: &mut Client<impl Transport>, presses: usize) -> Result<(), String> {
+    for _ in 0..presses {
+        c.on_user_event(UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t: c.now(),
+        })?;
+        if c.stopped() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub fn main(
+    client_name: &str,
+    real: fn() -> Result<Backends, String>,
+    system_speech: fn() -> Option<Box<dyn crate::backend::Speech>>,
+    poll_escape: impl FnMut(bool) -> usize,
+) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = match parse_args(&args) {
         Ok(a) => a,
@@ -80,7 +129,14 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
             }
         }
     };
-    match run_with_output(client_name, &a, backends, |line| println!("{line}")) {
+    match run_with_speech(
+        client_name,
+        &a,
+        backends,
+        system_speech,
+        poll_escape,
+        |line| println!("{line}"),
+    ) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
@@ -101,14 +157,27 @@ pub fn private_scope(name: &str, capture: &dyn Capture) -> Result<CaptureScope, 
 
 /// Connect, send one request, answer the brain until the task ends or time is up.
 pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    run_with_output(client_name, a, backends, |line| lines.push(line))?;
-    Ok(lines)
+    let mut out = Vec::new();
+    run_with_speech(
+        client_name,
+        a,
+        backends,
+        || None,
+        |_| 0,
+        |line| out.push(line),
+    )?;
+    Ok(out)
 }
 
-// Keep command results and replies visible in the CLI even when the task fails.
-fn run_with_output(
-    client_name: &str, a: &Args, backends: Backends, mut output: impl FnMut(String),
+/// Allow a platform to supply a local voice and the number of Escape presses
+/// since the previous poll. When playback is idle, discard old presses.
+pub fn run_with_speech(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    system_speech: impl FnOnce() -> Option<Box<dyn crate::backend::Speech>>,
+    mut poll_escape: impl FnMut(bool) -> usize,
+    mut print: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client will immediately abandon.
     if a.text.is_some() && a.seconds == 0 {
@@ -119,26 +188,57 @@ fn run_with_output(
     if let Some(name) = &a.private {
         cfg.scope = private_scope(name, backends.capture.as_ref())?; // before anything is sent
     }
+    let speech = a.system_speech().then(system_speech).flatten();
+    let enabled = speech.is_some();
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
-    let mut c = Client::new(cfg, t, backends);
+    let mut c = Client::new(cfg, t, backends).with_speech(speech);
     let created = c.start(Duration::from_secs(5))?;
-    output(format!("session {} with {}", created.session, created.brain));
+    print(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
     let Some(text) = &a.text else { return Ok(()) };
     c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = wait_for_task(
+        &mut c,
+        Some(text.as_str()),
+        Duration::from_secs(a.seconds),
+        enabled,
+        &mut poll_escape,
+        || start.elapsed(),
+    );
     for r in &c.results {
-        output(format!("{} ok={} {}", r.cmd_id, r.ok, r.error.as_deref().unwrap_or_default()));
+        print(format!(
+            "{} ok={} {}",
+            r.cmd_id,
+            r.ok,
+            r.error.as_deref().unwrap_or_default()
+        ));
     }
     for s in &c.said {
-        output(format!("say: {s}"));
+        print(format!("say: {s}"));
+    }
+    if outcome.is_ok() {
+        // A stalled audio device must not keep the CLI alive forever.
+        let limit = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < limit && c.speaking() {
+            if escapes(&mut c, poll_escape(true)).is_err()
+                || c.stopped()
+                || c.poll_speech(Duration::from_millis(10)).is_err()
+            {
+                break;
+            }
+        }
     }
     outcome
 }
 
 fn wait_for_task<T: Transport>(
-    c: &mut Client<T>, budget: Duration, mut elapsed: impl FnMut() -> Duration,
+    c: &mut Client<T>,
+    request_text: Option<&str>,
+    budget: Duration,
+    speech_enabled: bool,
+    poll_escape: &mut impl FnMut(bool) -> usize,
+    mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -146,12 +246,25 @@ fn wait_for_task<T: Transport>(
         if remaining.is_zero() {
             break;
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(remaining.min(Duration::from_millis(200)))? {
+        let playing = c.speaking();
+        if speech_enabled {
+            escapes(c, poll_escape(playing))?;
+        }
+        if c.stopped() {
+            return Err("task stopped".into());
+        }
+        let step = if playing { Duration::from_millis(10) } else { Duration::from_millis(200) };
+        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(remaining.min(step))?
+            && c.current_task(&t, request_text)
+        {
             match t.state.as_str() {
                 "done" => return Ok(()),
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
             }
+        }
+        if c.stopped() {
+            return Err("task stopped".into());
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -197,7 +310,8 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let mut no_esc = |_| 0;
+            let outcome = wait_for_task(&mut c, Some("test"), budget, false, &mut no_esc, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -206,6 +320,74 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err("timed out before the task ended".into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn two_buffered_presses_stop_the_client_in_one_poll() {
+        let (client, _brain) = crate::transport::mem_pair();
+        let mut c = Client::new(ClientConfig::new("test"), client, fakes::backends(None).0);
+        escapes(&mut c, 2).unwrap();
+        assert!(c.stopped());
+    }
+
+    #[test]
+    fn old_task_updates_cannot_finish_a_new_request() {
+        let (client, mut brain) = crate::transport::mem_pair();
+        let mut c = Client::new(ClientConfig::new("test"), client, fakes::backends(None).0);
+        c.send_text("next").unwrap();
+        for (id, state, current) in [
+            (1, "done", false),
+            (2, "active", true),
+            (1, "stopped", false),
+            (2, "done", true),
+        ] {
+            brain.send_text(format!(
+                r#"{{"type":"task.updated","ts":0,"data":{{"task_id":{id},"title":"t","state":"{state}"}}}}"#
+            )).unwrap();
+            let Some(BrainEvent::TaskUpdated(t)) = c.pump(Duration::ZERO).unwrap() else {
+                panic!("missing task update");
+            };
+            assert_eq!(c.current_task(&t, Some("next")), current);
+        }
+    }
+
+    #[test]
+    fn final_playback_accepts_a_stop_but_no_more_commands() {
+        use crate::fakes::SpeechCall::{Speak, Stop};
+        let (client, mut brain) = crate::transport::mem_pair();
+        let voice = fakes::FakeSpeech::default();
+        let calls = voice.calls.clone();
+        let mut c = Client::new(ClientConfig::new("test"), client, fakes::backends(None).0)
+            .with_speech(Some(Box::new(voice)));
+        for message in [
+            r#"{"type":"say","ts":0,"data":{"text":"last"}}"#,
+            r#"{"type":"task.updated","ts":1,"data":{"task_id":1,"title":"t","state":"done"}}"#,
+            r#"{"type":"computer.commands","ts":2,"data":{"cmds":[{"cmd_id":"c","line":"say 1"}]}}"#,
+            r#"{"type":"task.updated","ts":3,"data":{"task_id":1,"title":"t","state":"stopped"}}"#,
+        ] {
+            brain.send_text(message.into()).unwrap();
+        }
+        c.pump(Duration::ZERO).unwrap();
+        c.pump(Duration::ZERO).unwrap();
+        assert_eq!(*calls.borrow(), [Speak("last".into())]);
+        c.poll_speech(Duration::ZERO).unwrap();
+        assert!(c.results.is_empty());
+        c.poll_speech(Duration::ZERO).unwrap();
+        assert_eq!(*calls.borrow(), [Speak("last".into()), Stop]);
+    }
+
+    #[test]
+    fn speech_is_local_by_default_and_fake_runs_stay_silent() {
+        assert!(parse_args(&[]).unwrap().system_speech());
+        assert!(!parse_args(&s(&["--fake"])).unwrap().system_speech());
+        assert!(!parse_args(&s(&["--tts", "off"])).unwrap().system_speech());
+        assert!(
+            parse_args(&s(&["--fake", "--tts", "system"]))
+                .unwrap()
+                .system_speech()
+        );
+        assert!(parse_args(&s(&["--tts"])).is_err());
+        assert!(parse_args(&s(&["--tts", "cloud"])).is_err());
     }
 
     #[test]

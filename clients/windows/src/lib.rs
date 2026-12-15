@@ -31,6 +31,7 @@ pub mod capture_win;
 pub mod diag;
 pub mod keys;
 pub mod proc;
+pub mod speech;
 pub mod uia;
 #[cfg(windows)]
 pub mod uia_win;

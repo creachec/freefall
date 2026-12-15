@@ -11,8 +11,10 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes;
+use freefall_client_core::fakes::SpeechCall::{Speak, Stop};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::{BrainEvent, Mode};
+use freefall_client_core::runner;
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 
@@ -44,6 +46,10 @@ fn repo() -> PathBuf {
 }
 
 fn brain() -> Option<FakeBrain> {
+    scripted_brain("fake:demo")
+}
+
+fn scripted_brain(provider: &str) -> Option<FakeBrain> {
     let Ok(python) = std::env::var("FREEFALL_PYTHON") else {
         eprintln!("skipped: set FREEFALL_PYTHON to a Python with the brain installed");
         return None;
@@ -51,8 +57,16 @@ fn brain() -> Option<FakeBrain> {
     let root = repo();
     let data = root.join(".scratch/fake-brain");
     std::fs::create_dir_all(&data).unwrap();
-    let mut child = Command::new(python)
+    let mut command = Command::new(python);
+    if provider == "fake:speech" {
+        command.env(
+            "FREEFALL_FAKE_SCRIPT_FILE",
+            root.join("clients/core/fixtures/speech.txt"),
+        );
+    }
+    let mut child = command
         .arg(root.join("clients/scripts/fake_brain.py"))
+        .args(["--provider", provider])
         .arg("--data-dir")
         .arg(&data)
         .current_dir(&root)
@@ -138,6 +152,90 @@ fn the_binaries_runner_finishes_the_demo() {
     assert!(out[0].starts_with("session s_"), "{out:?}");
     assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
     assert!(!out.iter().any(|l| l.contains("ok=false") || l.contains("timed out")), "{out:?}");
+}
+
+#[test]
+fn spoken_replies_finish_or_stop_after_the_terminal_output() {
+    use std::cell::Cell;
+    let Some(b) = scripted_brain("fake:speech") else {
+        return;
+    };
+    for (mode, cancel) in [("off", false), ("system", false), ("system", true)] {
+        let args = [
+            "--fake",
+            "--brain",
+            &b.url,
+            "--text",
+            "two replies",
+            "--tts",
+            mode,
+        ]
+        .map(str::to_owned);
+        let voice = fakes::FakeSpeech::default();
+        let calls = voice.calls.clone();
+        let playing = voice.playing.clone();
+        let printed = Cell::new(false);
+        let mut waited = false;
+        let mut lines = Vec::new();
+        runner::run_with_speech(
+            "freefall-test/0.1",
+            &runner::parse_args(&args).unwrap(),
+            fakes::backends(None).0,
+            || {
+                assert_eq!(mode, "system");
+                Some(Box::new(voice))
+            },
+            |busy| {
+                assert_eq!(mode, "system");
+                if busy && printed.get() {
+                    waited = true;
+                    if cancel {
+                        return 2;
+                    }
+                    playing.set(false);
+                }
+                0
+            },
+            |line| {
+                if line.starts_with("say: ") {
+                    lines.push(line);
+                    printed.set(true);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(lines, ["say: First reply.", "say: 你好 Freefall"]);
+        assert_eq!(waited, mode == "system");
+        let mut expected = Vec::new();
+        if mode == "system" {
+            expected.extend([Speak("First reply.".into()), Speak("你好 Freefall".into())]);
+        }
+        if cancel {
+            expected.push(Stop);
+        }
+        assert_eq!(*calls.borrow(), expected);
+        assert!(!playing.get());
+    }
+}
+
+#[test]
+fn an_instant_command_can_stop_before_the_first_active_update() {
+    let Some(b) = brain() else { return };
+    let args = [
+        "--fake",
+        "--brain",
+        &b.url,
+        "--text",
+        "click",
+        "--tts",
+        "off",
+        "--seconds",
+        "3",
+    ]
+    .map(str::to_owned);
+    let a = runner::parse_args(&args).unwrap();
+    let err = runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap_err();
+    assert_eq!(err, "task stopped");
 }
 
 #[test]

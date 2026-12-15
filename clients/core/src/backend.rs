@@ -73,7 +73,18 @@ pub trait Input {
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
 }
 
-/// Every OS seam a client needs, boxed so the session is OS-neutral.
+/// Local plain-text replies. Only the one-shot CLI waits for playback, after
+/// the task has finished. A cancelled session never waits for the queue.
+pub trait Speech {
+    /// Queue one line in order and return without waiting for audio.
+    fn speak(&mut self, text: &str) -> Result<(), String>;
+    /// Interrupt playback and discard all queued lines.
+    fn stop(&mut self);
+    /// True while a line is queued or playing, including during device startup.
+    fn speaking(&self) -> bool;
+}
+
+/// Required OS backends. Speech can be attached separately to the client.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
