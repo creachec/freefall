@@ -17,7 +17,7 @@ if (-not (Test-Path $VenvPy)) {
 Write-Host "==> [1/4] Python Windows test suite" -ForegroundColor Cyan
 Push-Location $RepoRoot
 try {
-    & $VenvPy -m pytest -p no:cacheprovider -q
+    & $VenvPy -m pytest -p no:cacheprovider
     if ($LASTEXITCODE -ne 0) { throw "Python pytest failed with exit code $LASTEXITCODE" }
 
     Write-Host "==> [2/4] Rust workspace tests (locked, with real brain e2e)" -ForegroundColor Cyan

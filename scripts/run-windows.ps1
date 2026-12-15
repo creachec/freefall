@@ -32,22 +32,29 @@ $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 $FreefallExe = Join-Path $RepoRoot ".venv\Scripts\freefall.exe"
 $ConfigPath = Join-Path $RepoRoot "freefall.windows.toml"
 $env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "C:\ft" }
+$DistBin = Join-Path $RepoRoot "dist\freefall-windows.exe"
 $ReleaseBin = Join-Path $env:CARGO_TARGET_DIR "release\freefall-windows.exe"
 $DebugBin = Join-Path $env:CARGO_TARGET_DIR "debug\freefall-windows.exe"
 
 function Get-ClientBin {
+    if (Test-Path $DistBin) { return $DistBin }
     if (Test-Path $ReleaseBin) { return $ReleaseBin }
     if (Test-Path $DebugBin) { return $DebugBin }
     Write-Host "Building freefall-windows.exe (release)..." -ForegroundColor Cyan
     & cargo build --locked --release --manifest-path (Join-Path $RepoRoot "clients\Cargo.toml") -p freefall-windows
     if ($LASTEXITCODE -ne 0) { throw "Build failed" }
-    return $ReleaseBin
+    New-Item -ItemType Directory -Force -Path (Split-Path $DistBin) | Out-Null
+    Copy-Item -Force $ReleaseBin $DistBin
+    return $DistBin
 }
 
 switch ($Command) {
     "build" {
         & cargo build --locked --release --manifest-path (Join-Path $RepoRoot "clients\Cargo.toml") -p freefall-windows
-        Write-Host "Built: $ReleaseBin" -ForegroundColor Green
+        if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+        New-Item -ItemType Directory -Force -Path (Split-Path $DistBin) | Out-Null
+        Copy-Item -Force $ReleaseBin $DistBin
+        Write-Host "Built: $DistBin" -ForegroundColor Green
     }
     "doctor" {
         & $FreefallExe doctor --config $ConfigPath
@@ -58,9 +65,9 @@ switch ($Command) {
         & $FreefallExe @argsList
     }
     "mcp" {
-        $argsList = @("mcp", "--config", $ConfigPath)
-        if ($Provider) { $argsList += @("--provider", $Provider) }
-        & $FreefallExe @argsList
+        $env:FREEFALL_CONFIG = $ConfigPath
+        if ($Provider) { $env:FREEFALL_PROVIDER = $Provider }
+        & $FreefallExe mcp
     }
     "windows" {
         $bin = Get-ClientBin

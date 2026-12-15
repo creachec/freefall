@@ -372,7 +372,7 @@ Report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Not yet. Freefall is macOS 14 or later. Windows is in progress: an experimental, untested Windows CLI exists for contributors, see [issue #63](https://github.com/walidboulanouar/freefall/issues/63).
+**Windows or Linux?** This fork (`creachec/freefall`) includes a full ultra-low-latency **Windows 10/11** client in Rust (Windows.Graphics.Capture, UI Automation, `SendInput` Drive mode, global double-Esc hooks, native `open`, SAPI TTS) and curated latency PRs — see [WINDOWS.md](WINDOWS.md). Upstream Linux support is still in progress.
 
 ## Roadmap
 
