@@ -98,8 +98,12 @@ class Hub:
                 presented = req.pop("token", None) if isinstance(req, dict) else None
                 if not isinstance(presented, str) or not hmac.compare_digest(presented, token):
                     raise ValueError("unauthorized")
+            op = req.get("op") if isinstance(req, dict) else None
             if not self.sessions:
-                result = {"offline": True}
+                if op in ("draw_ink", "say"):
+                    result = {"value": {"ok": False, "offline": True, "message": "no live client connected"}}
+                else:
+                    result = {"offline": True}
             elif len(self.sessions) > 1:
                 raise ValueError("connect only one app for MCP control")
             else:

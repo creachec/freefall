@@ -111,12 +111,14 @@ impl InputArbiter {
     }
 }
 
-/// What a client without UI answers to `confirm.request`.
+/// How the client answers `confirm.request`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Leave the decision to an interactive UI (HUD pill) which replies via `reply_confirm`.
+    Interactive,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?
@@ -129,6 +131,7 @@ pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: boo
     }
     match session_mode {
         Mode::DryRun => Ok(()),
+        Mode::Guide => Err("bad_command: guide mode never posts input".into()),
         Mode::Background if !bound => Err("no_target_app".into()),
         Mode::Background => Ok(()),
         Mode::Drive if !drive_consent => Err("bad_command: drive needs consent".into()),
@@ -170,6 +173,10 @@ mod tests {
     fn modes_gate_commands() {
         assert!(check_mode(Mode::DryRun, Some(Mode::DryRun), false, false).is_ok());
         assert!(check_mode(Mode::DryRun, Some(Mode::Drive), true, true).is_err());
+        assert_eq!(
+            check_mode(Mode::Guide, None, true, true),
+            Err("bad_command: guide mode never posts input".into())
+        );
         assert_eq!(check_mode(Mode::Background, None, false, false), Err("no_target_app".into()));
         assert!(check_mode(Mode::Drive, None, false, true).is_err());
         assert!(check_mode(Mode::Drive, None, true, false).is_ok());

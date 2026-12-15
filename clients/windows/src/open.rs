@@ -44,6 +44,21 @@ const KNOWN_APPS: &[(&str, &str)] = &[
     ("excel", "excel.exe"),
     ("powerpoint", "powerpnt.exe"),
     ("outlook", "outlook.exe"),
+    // Brazilian Portuguese aliases
+    ("bloco de notas", "notepad.exe"),
+    ("notas", "notepad.exe"),
+    ("calculadora", "calc.exe"),
+    ("navegador", "chrome.exe"),
+    ("configurações", "ms-settings:"),
+    ("configuracoes", "ms-settings:"),
+    ("explorador", "explorer.exe"),
+    ("explorador de arquivos", "explorer.exe"),
+    ("arquivos", "explorer.exe"),
+    ("gerenciador de tarefas", "taskmgr.exe"),
+    ("captura de tela", "snippingtool.exe"),
+    ("ferramenta de captura", "snippingtool.exe"),
+    ("prompt", "wt.exe"),
+    ("powershell", "wt.exe"),
 ];
 
 const KNOWN_FOLDERS: &[(&str, &str)] = &[
@@ -54,6 +69,19 @@ const KNOWN_FOLDERS: &[(&str, &str)] = &[
     ("music", "Music"),
     ("videos", "Videos"),
     ("home", ""),
+    // Brazilian Portuguese aliases
+    ("área de trabalho", "Desktop"),
+    ("area de trabalho", "Desktop"),
+    ("documentos", "Documents"),
+    ("imagens", "Pictures"),
+    ("fotos", "Pictures"),
+    ("músicas", "Music"),
+    ("musicas", "Music"),
+    ("vídeos", "Videos"),
+    ("videos", "Videos"),
+    ("pasta pessoal", ""),
+    ("início", ""),
+    ("inicio", ""),
 ];
 
 const FILE_EXTS: &[&str] = &[
@@ -100,7 +128,7 @@ pub fn resolve(raw: &str, home: Option<&Path>) -> Result<OpenKind, String> {
     if trimmed.is_empty() || trimmed.len() > 200 || has_unsafe_chars(trimmed) {
         return Err("bad_command: invalid open target".into());
     }
-    let low = trimmed.to_ascii_lowercase();
+    let low = trimmed.to_lowercase();
 
     // 1. Known built-in Windows apps (takes precedence over bare-host matching e.g. draw.io).
     if let Some((_, target)) = KNOWN_APPS.iter().find(|(k, _)| *k == low) {
@@ -191,6 +219,54 @@ mod tests {
         assert_eq!(
             resolve("gmail.com", Some(home)).unwrap(),
             OpenKind::Url("https://gmail.com".into())
+        );
+    }
+
+    #[test]
+    fn resolves_portuguese_apps_and_folders_with_or_without_accents() {
+        let home = Path::new(r"C:\Users\demo");
+        assert_eq!(resolve("Bloco de Notas", Some(home)).unwrap(), OpenKind::App("notepad.exe".into()));
+        assert_eq!(resolve("Notas", Some(home)).unwrap(), OpenKind::App("notepad.exe".into()));
+        assert_eq!(resolve("Calculadora", Some(home)).unwrap(), OpenKind::App("calc.exe".into()));
+        assert_eq!(resolve("Navegador", Some(home)).unwrap(), OpenKind::App("chrome.exe".into()));
+        assert_eq!(resolve("Configurações", Some(home)).unwrap(), OpenKind::App("ms-settings:".into()));
+        assert_eq!(resolve("configuracoes", Some(home)).unwrap(), OpenKind::App("ms-settings:".into()));
+        assert_eq!(resolve("Explorador de Arquivos", Some(home)).unwrap(), OpenKind::App("explorer.exe".into()));
+        assert_eq!(resolve("Gerenciador de Tarefas", Some(home)).unwrap(), OpenKind::App("taskmgr.exe".into()));
+        assert_eq!(resolve("Captura de Tela", Some(home)).unwrap(), OpenKind::App("snippingtool.exe".into()));
+        assert_eq!(resolve("PowerShell", Some(home)).unwrap(), OpenKind::App("wt.exe".into()));
+
+        assert_eq!(
+            resolve("Área de Trabalho", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo\Desktop"))
+        );
+        assert_eq!(
+            resolve("area de trabalho", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo\Desktop"))
+        );
+        assert_eq!(
+            resolve("Documentos", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo\Documents"))
+        );
+        assert_eq!(
+            resolve("Fotos", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo\Pictures"))
+        );
+        assert_eq!(
+            resolve("Músicas", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo\Music"))
+        );
+        assert_eq!(
+            resolve("Vídeos", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo\Videos"))
+        );
+        assert_eq!(
+            resolve("Pasta Pessoal", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo"))
+        );
+        assert_eq!(
+            resolve("Início", Some(home)).unwrap(),
+            OpenKind::Folder(PathBuf::from(r"C:\Users\demo"))
         );
     }
 

@@ -72,7 +72,7 @@ CONFIG_PATHS = [
 CWD_CONFIG_UNTRUSTED = frozenset({
     "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
     "confirmations",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin",
+    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "claude_bin",
 })
 
 
@@ -163,6 +163,8 @@ class Config:
 
     # voice
     stt: str = "openai:gpt-4o-mini-transcribe"
+    stt_language: str = ""  # optional ISO-639-1 / BCP-47 hint, e.g. "pt", "pt-BR", "en"
+    wake_word: str = ""  # optional wake word for LocalLiveAgent ("" = always-on hands-free)
     partial_every_s: float = 1.0
 
     # live mode (README: Live mode)
@@ -176,6 +178,9 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+
+    # Claude CLI plan (provider "claude-cli:"): runs the user's own `claude` CLI.
+    claude_bin: str = ""
 
     # storage
     runs_dir: str = "runs"
@@ -302,6 +307,10 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
     cfg = Config()
+    if path is None:
+        env_path = os.environ.get("FREEFALL_CONFIG", "").strip()
+        if env_path:
+            path = env_path
     paths = [Path(path).expanduser()] if path is not None else CONFIG_PATHS
     for p in paths:
         if path is None and not p.is_file():

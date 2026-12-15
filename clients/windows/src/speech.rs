@@ -211,7 +211,7 @@ mod sapi {
         CoUninitialize,
     };
     use windows::Win32::System::Threading::WaitForSingleObject;
-    use windows::core::{BOOL, PCWSTR, w};
+    use windows::core::{PCWSTR, w};
 
     struct Apartment;
 
@@ -225,8 +225,10 @@ mod sapi {
     struct Sapi {
         voice: ISpVoice,
         default: ISpObjectToken,
-        alternate: Option<(Language, ISpObjectToken)>,
-        using_alternate: bool,
+        pt_br: Option<ISpObjectToken>,
+        en_us: Option<ISpObjectToken>,
+        zh_cn: Option<ISpObjectToken>,
+        active: Option<Language>,
         // Fields drop in declaration order. Release the voice before COM.
         _apartment: Apartment,
     }
@@ -239,62 +241,146 @@ mod sapi {
             let apartment = Apartment;
             let voice: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER).ok()?;
             let default = voice.GetVoice().ok()?;
+            let pt_br = find_voice(&default, w!("Language=416"));
+            let en_us = find_voice(&default, w!("Language=409"));
+            let zh_cn = find_voice(&default, w!("Language=804"));
             Some(Box::new(Sapi {
                 voice,
-                alternate: alternate_voice(&default),
-                using_alternate: false,
                 default,
+                pt_br,
+                en_us,
+                zh_cn,
+                active: None,
                 _apartment: apartment,
             }))
         }
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Language {
+        Portuguese,
         English,
         Chinese,
     }
 
-    // Only pair en-US and zh-CN when one is the user's default. SAPI language
-    // attributes use hexadecimal Windows language identifiers.
-    fn alternate_voice(default: &ISpObjectToken) -> Option<(Language, ISpObjectToken)> {
-        let en = w!("Language=409");
-        let zh = w!("Language=804");
-        for (primary, other, language) in [(zh, en, Language::English), (en, zh, Language::Chinese)]
-        {
-            let mut matches = BOOL::default();
-            unsafe {
-                default.MatchesAttributes(primary, &mut matches).ok()?;
-                if matches.as_bool() {
-                    let tokens = default
-                        .GetCategory()
-                        .ok()?
-                        .EnumTokens(other, PCWSTR::null())
-                        .ok()?;
-                    return Some((language, tokens.Item(0).ok()?));
-                }
-            }
+    /// Look up the first installed SAPI5 voice matching a Windows hexadecimal
+    /// language identifier (`416` = pt-BR, `409` = en-US, `804` = zh-CN).
+    fn find_voice(default: &ISpObjectToken, attrs: PCWSTR) -> Option<ISpObjectToken> {
+        unsafe {
+            let tokens = default
+                .GetCategory()
+                .ok()?
+                .EnumTokens(attrs, PCWSTR::null())
+                .ok()?;
+            tokens.Item(0).ok()
         }
-        None
     }
 
-    // Keep a single voice per reply, including names embedded in Chinese.
+    const PT_TOKENS: &[&str] = &[
+        "olá", "ola", "pronto", "abrindo", "feito", "desculpe", "cliquei", "copiado",
+        "cancelado", "erro", "não", "nao", "você", "voce", "vocês", "agora", "tela",
+        "janela", "aba", "arquivo", "arquivos", "ouvindo", "pensando", "executando",
+        "parado", "confirmado", "microfone", "cérebro", "cerebro", "pausado", "conectando",
+        "aguardando", "digitei", "rolei", "clicando", "escrevendo", "procurando",
+        "encontrei", "obrigado", "obrigada", "perfeito", "concluído", "concluido",
+        "confirmar", "cancelar", "negado", "aprovado", "fechar", "abrir", "fazer",
+        "posso", "estou", "está", "esta", "estão", "aqui", "tudo", "certo", "nenhum",
+        "nenhuma", "botão", "botao", "campo", "página", "pagina", "pasta", "navegador",
+        "calculadora", "notas", "é", "já", "só", "até", "também", "então", "será",
+        "há", "lá", "cá", "nós", "alguém", "ninguém", "porém", "além", "atrás",
+        "rápido", "próximo", "próxima", "último", "última", "início", "número",
+        "horário", "área", "vídeo", "música",
+    ];
+
+    const PT_PHRASES: &[&str] = &[
+        "por favor", "tudo bem", "bom dia", "boa tarde", "boa noite", "bloco de notas",
+    ];
+
+    fn is_pt_strong_char(c: char) -> bool {
+        matches!(c, 'ã' | 'Ã' | 'õ' | 'Õ' | 'ç' | 'Ç')
+    }
+
+    fn is_pt_accent_char(c: char) -> bool {
+        matches!(
+            c,
+            'ã' | 'Ã'
+                | 'õ'
+                | 'Õ'
+                | 'ç'
+                | 'Ç'
+                | 'á'
+                | 'Á'
+                | 'é'
+                | 'É'
+                | 'í'
+                | 'Í'
+                | 'ó'
+                | 'Ó'
+                | 'ú'
+                | 'Ú'
+                | 'â'
+                | 'Â'
+                | 'ê'
+                | 'Ê'
+                | 'ô'
+                | 'Ô'
+                | 'à'
+                | 'À'
+        )
+    }
+
+    // Keep a single voice per reply, including names embedded in Chinese or Portuguese.
     // Unknown scripts and lines without letters keep the default voice.
     fn language(text: &str) -> Option<Language> {
-        let mut result = None;
+        let mut has_cjk = false;
+        let mut has_ascii_alpha = false;
+        let mut has_pt_strong = false;
+        let mut has_pt_accent = false;
+
         for c in text.chars() {
             match c {
                 '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' => {
-                    result = Some(Language::Chinese)
+                    has_cjk = true;
                 }
-                c if c.is_ascii_alphabetic() && result.is_none() => {
-                    result = Some(Language::English)
+                c if c.is_ascii_alphabetic() => {
+                    has_ascii_alpha = true;
+                }
+                c if is_pt_strong_char(c) => {
+                    has_pt_strong = true;
+                    has_pt_accent = true;
+                }
+                c if is_pt_accent_char(c) => {
+                    has_pt_accent = true;
                 }
                 c if c.is_alphabetic() && !c.is_ascii() => return None,
                 _ => {}
             }
         }
-        result
+
+        if has_cjk {
+            return Some(Language::Chinese);
+        }
+        if !has_ascii_alpha && !has_pt_accent {
+            return None;
+        }
+        if has_pt_strong {
+            return Some(Language::Portuguese);
+        }
+
+        let lower = text.to_lowercase();
+        let has_pt_word = PT_PHRASES.iter().any(|p| lower.contains(p))
+            || lower
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| !w.is_empty() && PT_TOKENS.contains(&w));
+        if has_pt_word {
+            return Some(Language::Portuguese);
+        }
+        if has_pt_accent {
+            // Non-ASCII Latin diacritics without Portuguese evidence (e.g. "Résumé")
+            // stay on the system default voice instead of forcing English or Portuguese.
+            return None;
+        }
+        Some(Language::English)
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -305,28 +391,40 @@ mod sapi {
             .collect()
     }
 
+    impl Sapi {
+        fn token_for(&self, lang: Language) -> Option<&ISpObjectToken> {
+            match lang {
+                Language::Portuguese => self.pt_br.as_ref(),
+                Language::English => self.en_us.as_ref(),
+                Language::Chinese => self.zh_cn.as_ref(),
+            }
+        }
+    }
+
     impl Speech for Sapi {
         fn speak(&mut self, text: &str) -> Result<(), String> {
             let line = wide(text);
             // SAPI otherwise auto-detects XML when a reply starts with '<'.
             let flags = (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32;
             let queue = || unsafe { self.voice.Speak(PCWSTR(line.as_ptr()), flags, None) };
-            if let Some((other, token)) = &self.alternate
-                && language(text) == Some(*other)
+            if let Some(target) = language(text)
+                && let Some(token) = self.token_for(target).cloned()
             {
-                if !self.using_alternate {
-                    self.using_alternate = unsafe { self.voice.SetVoice(token) }.is_ok();
+                if self.active != Some(target)
+                    && unsafe { self.voice.SetVoice(&token) }.is_ok()
+                {
+                    self.active = Some(target);
                 }
-                if self.using_alternate && queue().is_ok() {
+                if self.active == Some(target) && queue().is_ok() {
                     return Ok(());
                 }
                 // An installed token can be unusable. Retry on the default
                 // only when SAPI has not accepted the line.
             }
-            if self.using_alternate {
+            if self.active.is_some() {
                 unsafe { self.voice.SetVoice(&self.default) }
                     .map_err(|_| "SAPI could not restore the default voice".to_string())?;
-                self.using_alternate = false;
+                self.active = None;
             }
             queue().map_err(|_| "SAPI could not queue speech".into())
         }
@@ -363,6 +461,18 @@ mod sapi {
             assert_eq!(language("123 🪂"), None);
             assert_eq!(language("日本語のテスト"), None);
             assert_eq!(language("Résumé"), None);
+        }
+
+        #[test]
+        fn detects_brazilian_portuguese_phrases_and_diacritics() {
+            assert_eq!(language("Olá! Tudo pronto agora."), Some(Language::Portuguese));
+            assert_eq!(language("Não encontrei o botão na tela."), Some(Language::Portuguese));
+            assert_eq!(language("Ação concluída."), Some(Language::Portuguese));
+            assert_eq!(language("Abrindo o bloco de notas."), Some(Language::Portuguese));
+            assert_eq!(language("Cliquei na janela, por favor aguarde."), Some(Language::Portuguese));
+            assert_eq!(language("Ouvindo o microfone"), Some(Language::Portuguese));
+            assert_eq!(language("Parado. Erro cancelado."), Some(Language::Portuguese));
+            assert_eq!(language("É só clicar ali"), Some(Language::Portuguese));
         }
 
         #[test]

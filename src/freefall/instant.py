@@ -1,4 +1,5 @@
-"""Instant commands: a small English grammar matched before any model call.
+"""Instant commands: a small English & Brazilian Portuguese grammar matched
+before any model call.
 
     open <app or folder>       -> open "<name>"
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
@@ -13,15 +14,16 @@
 A match becomes ordinary command lines. The session runs them through the
 safety gate and its mode (dry-run, background, drive) exactly like lines a
 model wrote. Anything else, including a phrase that only looks like one of
-these ("open the settings and turn on dark mode", "type a reply to Anna"),
-returns None and goes to the model as before. No model, network or key is
-needed for a match.
+these ("open the settings and turn on dark mode", "type a reply to Anna",
+"digita oi no whatsapp"), returns None and goes to the model as before.
+No model, network or key is needed for a match.
 """
 from __future__ import annotations
 
 import math
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 
 from .act.keys import command_key, parse_combo
@@ -39,8 +41,30 @@ PRIMARY_MODIFIER = "control" if sys.platform == "win32" else "cmd"
 # Words that make a phrase a task for the model rather than an instant command.
 _TASKY = re.compile(r"\b(and|then|in|into|on|onto|to|with|for|from|at|about|after|before|until|so|that|which|if)\b|[,;:!?]", re.I)
 _ARTICLE = re.compile(r"^(a|an|the|my|some|this|that|new)\b", re.I)
+_PT_TASKY = re.compile(
+    r"\b(e|entao|depois|antes|no|na|nos|nas|em|para|pra|pro|com|por|sobre|ate|que|se|onde|quando)\b|[,;:!?]",
+    re.I,
+)
+_PT_TYPE_ARTICLE = re.compile(r"^(um|uma|uns|umas|o|a|os|as|meu|minha|esse|essa|este|esta|novo|nova)\b", re.I)
+_PT_OPEN_ARTICLE = re.compile(r"^(um|uma|uns|umas|esse|essa|este|esta|novo|nova)\b", re.I)
 _OPEN_NAME = re.compile(r"^[\w .'&+~/-]+$")
-_POLITE = re.compile(r"^(?:please\s+|hey\s+freefall[,\s]+|freefall[,\s]+|can you\s+|could you\s+)+", re.I)
+_POLITE = re.compile(
+    r"^(?:"
+    r"please\s+"
+    r"|hey\s+freefall[,\s]+"
+    r"|ei\s+freefall[,\s]+"
+    r"|oi\s+freefall[,\s]+"
+    r"|freefall[,\s]+"
+    r"|can\s+you\s+"
+    r"|could\s+you\s+"
+    r"|por\s+favor[,\s]+"
+    r"|voc[eê]\s+pode\s+"
+    r"|pode\s+"
+    r"|consegue\s+"
+    r"|faz\s+um\s+favor[,\s]+"
+    r")+",
+    re.I,
+)
 _SCROLL = re.compile(
     r"^scroll\s+(up|down)(?:\s+(?:by\s+)?(\d{1,3})(?:\s+(?:times|notches|steps|lines))?|\s+(a\s+(?:little\s+)?bit|a\s+little|a\s+lot|more))?$",
     re.I,
@@ -61,6 +85,62 @@ _REPEAT = re.compile(
     re.I,
 )
 
+# Brazilian Portuguese patterns (matched against accent-folded text unless
+# noted otherwise, so "próxima"/"proxima" and "botão"/"botao" both match).
+_PT_TYPE_VERBS = frozenset({"digita", "digite", "digitar", "escreve", "escreva", "escrever"})
+_PT_NEW_TAB = re.compile(r"^(?:(?:abre|abrir|abra)\s+(?:uma\s+)?)?nova\s+aba$")
+_PT_CLOSE_TAB = re.compile(r"^(?:fecha|fechar|feche)\s+(?:a\s+|essa\s+|esta\s+)?aba$")
+_PT_NEXT_TAB = re.compile(r"^(?:(?:vai|muda|ir|mudar)\s+(?:pra|para)\s+(?:a\s+)?)?proxima\s+aba$")
+_PT_PREV_TAB = re.compile(
+    r"^(?:(?:volta|voltar)\s+(?:(?:a|pra|para)\s+(?:a\s+)?)?aba(?:\s+anterior)?"
+    r"|(?:(?:vai|muda|ir|mudar)\s+(?:pra|para)\s+(?:a\s+)?)?aba\s+anterior)$"
+)
+_PT_CLOSE_WIN = re.compile(r"^(?:fecha|fechar|feche)\s+(?:a\s+|essa\s+|esta\s+)?janela$")
+_PT_SWITCH_WIN = re.compile(r"^(?:muda|mudar|troca|trocar|alterna|alternar)(?:\s+de)?\s+janela$")
+_PT_MINIMIZE = re.compile(r"^(?:minimiza|minimizar|minimize)(?:\s+(?:a\s+|essa\s+|esta\s+)?janela)?$")
+_PT_MAXIMIZE = re.compile(r"^(?:maximiza|maximizar|maximize)(?:\s+(?:a\s+|essa\s+|esta\s+)?janela)?$")
+_PT_DESKTOP = re.compile(
+    r"^(?:(?:mostra|mostrar|vai\s+(?:pra|para)\s+(?:a\s+)?)?area\s+de\s+trabalho"
+    r"|(?:mostra|mostrar)\s+(?:o\s+)?desktop)$"
+)
+_PT_NAV = re.compile(r"^(volta|voltar|avanca|avancar)$")
+_PT_RELOAD = re.compile(r"^(?:atualiza|atualizar|recarrega|recarregar)(?:\s+(?:a\s+)?pagina)?$")
+_PT_COPY = re.compile(r"^(?:copia|copiar|copie)(?:\s+isso)?$")
+_PT_PASTE = re.compile(r"^(?:cola|colar|cole)(?:\s+isso)?$")
+_PT_UNDO = re.compile(r"^(?:desfaz|desfazer|desfaca)(?:\s+isso)?$")
+_PT_REDO = re.compile(r"^(?:refaz|refazer|refaca)(?:\s+isso)?$")
+_PT_SELECT_ALL = re.compile(r"^(?:seleciona|selecionar|selecione)\s+tudo$")
+_PT_BACKSPACE = re.compile(r"^(?:apaga|apagar|apague)$")
+_PT_ENTER = re.compile(r"^(?:(?:da|dar|aperta|apertar|pressiona|pressionar)\s+(?:o\s+)?)?enter$")
+_PT_ZOOM_IN = re.compile(r"^(?:(?:da|dar)\s+zoom|aumenta(?:r)?\s+(?:o\s+)?zoom)$")
+_PT_ZOOM_OUT = re.compile(r"^(?:tira(?:r)?\s+(?:o\s+)?zoom|diminui(?:r)?\s+(?:o\s+)?zoom)$")
+_PT_ZOOM_RESET = re.compile(r"^(?:zoom\s+normal|reseta(?:r)?\s+(?:o\s+)?zoom)$")
+_PT_SCROLL_AMT = r"(?:\s+(?:(\d{1,3})(?:\s+(?:vezes|linhas|passos))?|(um\s+pouquinho|um\s+pouco|pouquinho|pouco|bastante|muito|mais)))?"
+_PT_SCROLL_DOWN = re.compile(
+    r"^(?:(?:rola|rolar|role)\s+(?:(?:pra|para)\s+)?baixo|(?:desce|descer|desca)(?:\s+(?:(?:pra|para)\s+)?baixo)?)"
+    + _PT_SCROLL_AMT
+    + r"$"
+)
+_PT_SCROLL_UP = re.compile(
+    r"^(?:(?:rola|rolar|role)\s+(?:(?:pra|para)\s+)?cima|(?:sobe|subir|suba)(?:\s+(?:(?:pra|para)\s+)?cima)?)"
+    + _PT_SCROLL_AMT
+    + r"$"
+)
+_PT_OPEN = re.compile(
+    r"^(?:abre|abrir|abra|vai\s+(?:pro|pra|para)|muda\s+(?:pro|pra|para)|mostra|mostrar)\s+(.+)$",
+    re.I,
+)
+_PT_DOUBLE_CLICK = re.compile(r"^(?:clique\s+duplo|duplo\s+clique|clica(?:r)?\s+duas\s+vezes)(?:\s+(?:aqui|ai|nisso))?$")
+_PT_RIGHT_CLICK = re.compile(r"^(?:botao\s+direito|clica(?:r)?\s+com\s+(?:o\s+)?botao\s+direito)(?:\s+(?:aqui|ai|nisso))?$")
+_PT_CLICK = re.compile(r"^(?:clica|clicar|clique)(?:\s+(?:aqui|ai|nisso))?$")
+_PT_REPEAT = re.compile(
+    r"^(?:(de\s+novo|novamente|mais|continua|continua\s+rolando|rola\s+mais)"
+    r"|(mais\s+um\s+pouco|um\s+pouquinho\s+mais|pouco\s+mais|um\s+pouco\s+mais))$"
+)
+_PT_OPEN_STOP = frozenset({
+    "aba", "nova aba", "janela", "isso", "aqui", "ai", "desktop", "area de trabalho", "pagina",
+})
+
 
 class InstantError(ValueError):
     """A matched command that cannot run here; the message is for the user."""
@@ -78,11 +158,31 @@ class Intent:
     scale: float = 1.0  # repeat: 1 = again, 0.5 = a little more
 
 
+def _fold(text: str) -> str:
+    """Lowercase and fold diacritics for accent-tolerant pt-BR command matching."""
+    nfd = unicodedata.normalize("NFD", text.lower())
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+
+
 def _clean(text: str) -> str:
     s = text.strip().replace("’", "'")
     s = _POLITE.sub("", s)
-    s = re.sub(r"\s+please$", "", s, flags=re.I)
-    return s.rstrip(" .!").strip()
+    s = s.rstrip(" .!").strip()
+    s = re.sub(r"[,\s]+(?:please|por\s+favor)$", "", s, flags=re.I)
+    return s.rstrip(" .!,").strip()
+
+
+def _pt_scroll_notches(num: str | None, word: str | None) -> int | None:
+    if num:
+        notches = int(num)
+        return notches if 1 <= notches <= MAX_NOTCHES else None
+    if word:
+        if word in ("bastante", "muito"):
+            return 8
+        if word == "mais":
+            return DEFAULT_NOTCHES
+        return 1
+    return DEFAULT_NOTCHES
 
 
 def _quoted(s: str) -> str | None:
@@ -106,8 +206,10 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
     if not s:
         return None
     low = s.lower()
+    folded = _fold(s)
     verb, _, rest = s.partition(" ")
     verb = verb.lower()
+    verb_folded = _fold(verb)
     rest = rest.strip()
 
     if verb == "type" and rest:
@@ -119,6 +221,21 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
             # ("type a reply to Anna" goes to the model; quote it to type it).
             body = rest
             if _ARTICLE.match(body) or _TASKY.search(body):
+                return None
+        if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
+            return None
+        return Intent("type", text=body)
+
+    if verb_folded in _PT_TYPE_VERBS and rest:
+        q = _quoted(rest)
+        if q is not None:
+            body = q
+        else:
+            # Preserve accents in `body`, inspect folded copy for tasky phrases
+            # ("digita oi no whatsapp" / "escreve um email para joão" -> planner).
+            body = rest
+            body_folded = _fold(body)
+            if _PT_TYPE_ARTICLE.match(body_folded) or _PT_TASKY.search(body_folded):
                 return None
         if not body or len(body) > MAX_TYPE_CHARS or "\n" in body or not body.isprintable():
             return None
@@ -235,6 +352,102 @@ def match(text: str, *, last_scroll: tuple[float, int, int] | None = None, now: 
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
             return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+
+    # --- Brazilian Portuguese instant commands ---
+    if _PT_NEW_TAB.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "t"))
+    if _PT_CLOSE_TAB.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "w"))
+    if _PT_NEXT_TAB.match(folded):
+        return Intent("press", keys=("control", "tab"))
+    if _PT_PREV_TAB.match(folded):
+        return Intent("press", keys=("control", "shift", "tab"))
+    if _PT_CLOSE_WIN.match(folded):
+        if sys.platform == "win32":
+            return Intent("press", keys=("option", "f4"))
+        return Intent("press", keys=(PRIMARY_MODIFIER, "w"))
+    if _PT_SWITCH_WIN.match(folded):
+        return Intent("press", keys=("option", "tab"))
+    if _PT_MINIMIZE.match(folded):
+        return Intent("press", keys=("cmd", "down"))
+    if _PT_MAXIMIZE.match(folded):
+        return Intent("press", keys=("cmd", "up"))
+    if _PT_DESKTOP.match(folded):
+        return Intent("press", keys=("cmd", "d"))
+
+    m = _PT_NAV.match(folded)
+    if m:
+        is_back = m.group(1).startswith("volt")
+        if sys.platform == "win32":
+            return Intent("press", keys=("option", "left" if is_back else "right"))
+        return Intent("press", keys=("cmd", "[" if is_back else "]"))
+    if _PT_RELOAD.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "r"))
+    if _PT_COPY.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "c"))
+    if _PT_PASTE.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "v"))
+    if _PT_UNDO.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "z"))
+    if _PT_REDO.match(folded):
+        return Intent("press", keys=("control", "y") if sys.platform == "win32" else ("cmd", "shift", "z"))
+    if _PT_SELECT_ALL.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "a"))
+    if _PT_BACKSPACE.match(folded):
+        return Intent("press", keys=("delete",))
+    if _PT_ENTER.match(folded):
+        return Intent("press", keys=("return",))
+    if _PT_ZOOM_IN.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "="))
+    if _PT_ZOOM_OUT.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "-"))
+    if _PT_ZOOM_RESET.match(folded):
+        return Intent("press", keys=(PRIMARY_MODIFIER, "0"))
+
+    m = _PT_SCROLL_DOWN.match(folded)
+    if m:
+        notches = _pt_scroll_notches(m.group(1), m.group(2))
+        if notches is None:
+            return None
+        return Intent("scroll", dy=notches * NOTCH_PX)
+    m = _PT_SCROLL_UP.match(folded)
+    if m:
+        notches = _pt_scroll_notches(m.group(1), m.group(2))
+        if notches is None:
+            return None
+        return Intent("scroll", dy=-notches * NOTCH_PX)
+
+    if _PT_DOUBLE_CLICK.match(folded):
+        return Intent("click", count=2)
+    if _PT_RIGHT_CLICK.match(folded):
+        return Intent("click", button="right")
+    if _PT_CLICK.match(folded):
+        return Intent("click")
+
+    m = _PT_REPEAT.match(folded)
+    if m and last_scroll is not None and now is not None:
+        t, dx, dy = last_scroll
+        if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
+            return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
+
+    m = _PT_OPEN.match(s)
+    if m:
+        name = m.group(1).strip()
+        name = re.sub(r"^(?:(?:o|a|os|as)\s+)?(?:(?:meu|minha)\s+)?", "", name, flags=re.I).strip()
+        name = re.sub(r"^(?:pasta|aplicativo|programa|app)\s+", "", name, flags=re.I).strip()
+        name = re.sub(r"\s+(?:app|aplicativo|programa|pasta|janela)$", "", name, flags=re.I).strip()
+        name_folded = _fold(name)
+        if (
+            name
+            and len(name) <= MAX_OPEN_CHARS
+            and len(name.split()) <= 4
+            and _OPEN_NAME.match(name)
+            and not _PT_OPEN_ARTICLE.match(name_folded)
+            and not _PT_TASKY.search(name_folded)
+            and name_folded not in _PT_OPEN_STOP
+        ):
+            return Intent("open", text=name)
+
     return None
 
 

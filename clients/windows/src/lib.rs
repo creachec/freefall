@@ -25,18 +25,27 @@
 //! `freefall-windows windows`, `elements <app>` and `snap` show what the
 //! built parts read on this machine; they send nothing.
 
+#[cfg(windows)]
+pub mod audio_win;
 pub mod capture;
 #[cfg(windows)]
 pub mod capture_win;
+#[cfg(windows)]
+pub mod daemon;
 pub mod diag;
 #[cfg(windows)]
 pub mod hook_win;
+pub mod hud_api;
+#[cfg(windows)]
+pub mod hud_win;
 #[cfg(windows)]
 pub mod input_win;
 pub mod keys;
 pub mod open;
 pub mod proc;
 pub mod speech;
+#[cfg(windows)]
+pub mod tray_win;
 pub mod uia;
 #[cfg(windows)]
 pub mod uia_win;

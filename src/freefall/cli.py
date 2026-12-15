@@ -52,7 +52,7 @@ def _key_vendor(spec: str) -> str | None:
     """The vendor whose key a spec needs (None = no key needed)."""
     vendor, rest = split_spec(spec)
     if vendor in {"local", "heuristic", "none", "fake", "ollama", "lmstudio", "vllm", "openai-compatible",
-                  "chatgpt", "codex"}:
+                  "chatgpt", "codex", "claude-cli", "claude-code", "local-whisper", "whisper"}:
         return None
     if vendor == "structured":
         return _key_vendor(rest)
@@ -435,10 +435,16 @@ def cmd_doctor(args) -> int:
     print(f"Pointer lane: {point_line}")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print(f"ChatGPT plan: {plan_line}")
+    from .providers import claude_cli
+
+    claude_path = claude_cli.find_claude(cfg)
+    print(f"Claude CLI:   {'found at ' + claude_path if claude_path else 'not found (optional: provider claude-cli:haiku)'}")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}
     up = {v for v, s in local if s.startswith("reachable")}
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
+    if claude_path:
+        up.add("claude-cli")  # logged-in Claude CLI needs no API key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app())
     if point_fix:
         fixes.append(point_fix)
@@ -870,6 +876,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.set_defaults(func=cmd_serve)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument("--config", help="TOML config path")
     mcp.set_defaults(func=cmd_mcp)
     return p
 
@@ -956,7 +963,7 @@ def cmd_serve(args):
 
 def cmd_mcp(args):
     from .mcp import run
-    run(args.http)
+    run(args.http, config_path=getattr(args, "config", None))
 
 
 def main(argv: list[str] | None = None) -> int:

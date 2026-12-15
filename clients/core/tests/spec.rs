@@ -52,12 +52,10 @@ fn same_events_media_header_and_modes() {
     assert_eq!(b2c, events(&s, "brain-to-client"));
     assert_eq!(s["x-media"]["header_bytes"], json!(HEADER_BYTES));
     assert_eq!(s["x-default-mode"], json!(Mode::default().as_str()));
-    // The client may support a subset of the brain's modes (guide: not yet).
     let spec_modes = s["x-modes"].as_array().unwrap();
-    for m in [Mode::DryRun, Mode::Background, Mode::Drive] {
+    for m in [Mode::DryRun, Mode::Background, Mode::Drive, Mode::Guide] {
         assert!(spec_modes.contains(&json!(m.as_str())), "{} missing from x-modes", m.as_str());
     }
-    assert!(spec_modes.contains(&json!("guide")));
     assert_eq!(s["x-endpoint"]["default_url"], json!(DEFAULT_BRAIN_URL));
     for cap in CAPABILITIES {
         assert!(s["x-capabilities"].as_array().unwrap().contains(&json!(cap)));

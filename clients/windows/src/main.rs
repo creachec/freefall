@@ -11,6 +11,18 @@ fn main() {
         _ => {}
     }
     #[cfg(windows)]
+    if let Ok(parsed) = freefall_client_core::runner::parse_args(&args)
+        && (parsed.daemon || parsed.live_voice)
+    {
+        match freefall_windows::daemon::run_daemon(&parsed) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(windows)]
     let mut escape = escape::Escape::default();
     std::process::exit(freefall_client_core::runner::main_with_monitor(
         freefall_windows::CLIENT_NAME,

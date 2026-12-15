@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, Speech};
+use crate::backend::{AxAction, Backends, Speech, VoiceOut};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
@@ -28,6 +28,8 @@ pub struct ClientConfig {
     pub scope: CaptureScope,
     pub drive_consent: bool,
     pub confirm: ConfirmPolicy,
+    /// Advertise `"live"` and `"voice.out"` capabilities in `session.create`.
+    pub live_capable: bool,
 }
 
 impl ClientConfig {
@@ -38,6 +40,7 @@ impl ClientConfig {
             scope: CaptureScope::FullScreen { display: 1 },
             drive_consent: false,
             confirm: ConfirmPolicy::Deny,
+            live_capable: false,
         }
     }
 }
@@ -53,6 +56,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -62,6 +66,7 @@ pub struct Client<T: Transport> {
     in_flight: Vec<String>,
     stopped: bool,
     speech: Option<Box<dyn Speech>>,
+    voice_out: Option<Box<dyn VoiceOut>>,
     speech_pending: bool,
     active_task: Option<Value>,
     task_stopped: bool,
@@ -83,6 +88,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -92,6 +98,7 @@ impl<T: Transport> Client<T> {
             in_flight: Vec::new(),
             stopped: false,
             speech: None,
+            voice_out: None,
             speech_pending: false,
             active_task: None,
             task_stopped: false,
@@ -109,6 +116,12 @@ impl<T: Transport> Client<T> {
         self
     }
 
+    /// Attach optional real-time PCM16 24 kHz playback for Live `VoiceOut` frames.
+    pub fn with_voice_out(mut self, voice_out: Option<Box<dyn VoiceOut>>) -> Self {
+        self.voice_out = voice_out;
+        self
+    }
+
     pub fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -119,6 +132,11 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Coordinate mapping of the most recently captured frame (frame pixels -> screen region).
+    pub fn latest_mapping(&self) -> Option<Mapping> {
+        self.frames.back().map(|(_, m)| *m)
     }
 
     /// Capture only when no frame has been sent yet or the OS backend reports
@@ -143,8 +161,8 @@ impl<T: Transport> Client<T> {
 
     /// Send `session.create` and wait for `session.created`.
     pub fn start(&mut self, timeout: Duration) -> Result<SessionCreated, String> {
-        let mut modes = vec![Mode::DryRun];
-        if self.cfg.mode != Mode::DryRun {
+        let mut modes = vec![Mode::DryRun, Mode::Guide];
+        if !modes.contains(&self.cfg.mode) {
             modes.push(self.cfg.mode);
         }
         let target_app = match &self.cfg.scope {
@@ -155,12 +173,20 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        if self.cfg.live_capable || self.voice_out.is_some() {
+            capabilities.push(CAPABILITIES[2].to_string());
+            capabilities.push(CAPABILITIES[3].to_string());
+        }
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays: self.b.capture.displays(),
             modes,
             mode: self.cfg.mode,
-            input_backend: if self.cfg.mode == Mode::DryRun { "dry-run".into() } else { self.b.input.name().into() },
+            input_backend: if matches!(self.cfg.mode, Mode::DryRun | Mode::Guide) {
+                "dry-run".into()
+            } else {
+                self.b.input.name().into()
+            },
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
@@ -177,9 +203,87 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.stop_speech();
+        self.flush_voice_out();
         self.active_task = None;
         self.task_stopped = false;
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Stream one PCM16 24 kHz mono microphone chunk to the brain.
+    pub fn send_audio_chunk(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        self.audio_seq = self.audio_seq.wrapping_add(1);
+        self.t.send_binary(media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm))
+    }
+
+    /// Finish a push-to-talk utterance and optionally include the cursor position.
+    pub fn send_audio_end(&mut self, pointer: Option<Point>) -> Result<(), String> {
+        let data = match pointer {
+            Some(p) => json!({ "pointer": { "x": p.x, "y": p.y } }),
+            None => json!({}),
+        };
+        self.send(ev::INPUT_AUDIO_END, &data)
+    }
+
+    /// Start hands-free Live voice mode on the brain.
+    pub fn start_live(&mut self, provider: Option<&str>) -> Result<(), String> {
+        let data = match provider {
+            Some(p) if !p.trim().is_empty() => json!({ "provider": p }),
+            _ => json!({}),
+        };
+        self.send(ev::LIVE_START, &data)
+    }
+
+    /// Stop hands-free Live voice mode on the brain and flush queued voice playback.
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.flush_voice_out();
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Reply to an interactive confirmation prompt.
+    pub fn reply_confirm(&mut self, confirm_id: &str, approved: bool) -> Result<(), String> {
+        self.log.push(format!("confirm reply {confirm_id}: {approved}"));
+        self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id: confirm_id.to_string(), approved })
+    }
+
+    /// Silence local TTS and flush any buffered Live voice audio immediately.
+    pub fn stop_speech_now(&mut self) {
+        self.stop_speech();
+        self.flush_voice_out();
+    }
+
+    /// Clear a previous Esc×2 kill latch so a long-lived daemon can accept new tasks.
+    pub fn clear_stop(&mut self) {
+        self.stopped = false;
+        self.task_stopped = false;
+        self.arbiter.kill.reset();
+    }
+
+    /// Update the local session mode and drive consent safely.
+    pub fn set_session_mode(&mut self, mode: Mode, drive_consent: bool) {
+        self.cfg.mode = mode;
+        self.cfg.drive_consent = mode == Mode::Drive && drive_consent;
+    }
+
+    /// Trigger an explicit Escape-scoped NACK (used by HUD/Tray Stop button).
+    pub fn send_escape_nack(&mut self) -> Result<(), String> {
+        self.stop_speech();
+        self.flush_voice_out();
+        let released = self.b.input.release_all();
+        let nack = InputNack {
+            scope: NackScope::Escape,
+            cmd_ids: self.in_flight.clone(),
+            released,
+        };
+        self.send(ev::INPUT_NACK, &nack)
+    }
+
+    fn flush_voice_out(&mut self) {
+        if let Some(out) = &mut self.voice_out {
+            out.flush();
+        }
     }
 
     fn stop_speech(&mut self) {
@@ -303,19 +407,36 @@ impl<T: Transport> Client<T> {
     }
 
     fn receive(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
-        let text = match self.t.recv(timeout) {
-            Ok(None | Some(Incoming::Binary(_))) => return Ok(None),
-            Ok(Some(Incoming::Closed)) => {
-                self.stop_speech();
-                return Err("brain closed the session".into());
+        let deadline = Instant::now() + timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            match self.t.recv(rem) {
+                Ok(None) => return Ok(None),
+                Ok(Some(Incoming::Binary(bytes))) => {
+                    if let Ok((MediaKind::VoiceOut, _ts, _seq, payload)) = media::decode(&bytes)
+                        && !self.stopped
+                        && let Some(out) = &mut self.voice_out
+                    {
+                        out.play_pcm(payload);
+                    }
+                    if Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    continue;
+                }
+                Ok(Some(Incoming::Closed)) => {
+                    self.stop_speech();
+                    self.flush_voice_out();
+                    return Err("brain closed the session".into());
+                }
+                Err(e) => {
+                    self.stop_speech();
+                    self.flush_voice_out();
+                    return Err(e);
+                }
+                Ok(Some(Incoming::Text(t))) => return BrainEvent::parse(&t).map(Some),
             }
-            Err(e) => {
-                self.stop_speech();
-                return Err(e);
-            }
-            Ok(Some(Incoming::Text(t))) => t,
-        };
-        BrainEvent::parse(&text).map(Some)
+        }
     }
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
@@ -347,9 +468,13 @@ impl<T: Transport> Client<T> {
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
-                self.log.push(format!("confirm {:?}: {}", approved, r.summary));
-                self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id: r.confirm_id.clone(), approved })?;
+                if self.cfg.confirm == ConfirmPolicy::Interactive {
+                    self.log.push(format!("confirm pending {}: {}", r.confirm_id, r.summary));
+                } else {
+                    let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                    self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                    self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id: r.confirm_id.clone(), approved })?;
+                }
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
@@ -382,7 +507,21 @@ impl<T: Transport> Client<T> {
                 self.task_stopped = true;
                 self.stop_speech();
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveActivity(a) => {
+                if a.interrupted == Some(true) {
+                    self.flush_voice_out();
+                    self.stop_speech();
+                }
+            }
+            BrainEvent::LiveState(s) => {
+                if !s.on {
+                    self.flush_voice_out();
+                }
+            }
+            BrainEvent::LiveTranscript(_)
+            | BrainEvent::InkDraw(_)
+            | BrainEvent::TaskUpdated(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -502,6 +641,7 @@ impl<T: Transport> Client<T> {
             }
         };
         self.stop_speech();
+        self.flush_voice_out();
         let released = self.b.input.release_all();
         let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released };
         self.send(ev::INPUT_NACK, &nack)?;
@@ -525,5 +665,6 @@ impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
         let _ = self.b.input.release_all();
         self.stop_speech();
+        self.flush_voice_out();
     }
 }

@@ -54,8 +54,8 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::LIVE_TRANSCRIPT, ev::LIVE_ACTIVITY, ev::AX_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// Capabilities this client implements.
+pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "live", "voice.out"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -67,6 +67,8 @@ pub enum Mode {
     Background,
     /// Post real input; needs explicit drive consent.
     Drive,
+    /// Explain and point with Ink only; never posts input.
+    Guide,
 }
 
 impl Mode {
@@ -75,6 +77,7 @@ impl Mode {
             Mode::DryRun => "dry-run",
             Mode::Background => "background",
             Mode::Drive => "drive",
+            Mode::Guide => "guide",
         }
     }
     pub fn parse(s: &str) -> Option<Mode> {
@@ -82,6 +85,7 @@ impl Mode {
             "dry-run" => Some(Mode::DryRun),
             "background" => Some(Mode::Background),
             "drive" => Some(Mode::Drive),
+            "guide" => Some(Mode::Guide),
             _ => None,
         }
     }
@@ -327,7 +331,101 @@ pub struct TaskUpdated {
     pub title: String,
 }
 
-/// A decoded brain event. Events this skeleton does not act on stay `Other`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LiveState {
+    #[serde(default)]
+    pub on: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub audio_rate: Option<u32>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LiveTranscript {
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, rename = "final", alias = "final_flag")]
+    pub final_flag: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct LiveActivity {
+    #[serde(default)]
+    pub who: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub active: Option<bool>,
+    #[serde(default)]
+    pub interrupted: Option<bool>,
+    #[serde(default)]
+    pub speaking: Option<bool>,
+    #[serde(default)]
+    pub listening: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct InkDraw {
+    #[serde(default, alias = "kind", alias = "op")]
+    pub shape: String,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
+    #[serde(default)]
+    pub ttl_s: Option<f64>,
+    #[serde(default)]
+    pub clear: Option<bool>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(default)]
+    pub x2: Option<f64>,
+    #[serde(default)]
+    pub y2: Option<f64>,
+    #[serde(default)]
+    pub w: Option<f64>,
+    #[serde(default)]
+    pub h: Option<f64>,
+    #[serde(default)]
+    pub radius: Option<f64>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+impl InkDraw {
+    pub fn is_clear(&self) -> bool {
+        self.clear == Some(true) || self.shape.eq_ignore_ascii_case("clear")
+    }
+
+    pub fn param_f64(&self, key: &str) -> Option<f64> {
+        self.params.get(key).and_then(Value::as_f64)
+    }
+
+    pub fn param_str(&self, key: &str) -> Option<&str> {
+        self.params.get(key).and_then(Value::as_str)
+    }
+
+    pub fn ttl_seconds(&self) -> f64 {
+        self.ttl_s
+            .or_else(|| self.ttl_ms.map(|ms| ms as f64 / 1000.0))
+            .unwrap_or(1.5)
+    }
+}
+
+/// A decoded brain event. Events this client does not act on stay `Other`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BrainEvent {
     SessionCreated(SessionCreated),
@@ -338,6 +436,10 @@ pub enum BrainEvent {
     Error(ErrorEvent),
     AxQuery(AxQuery),
     TaskUpdated(TaskUpdated),
+    LiveState(LiveState),
+    LiveTranscript(LiveTranscript),
+    LiveActivity(LiveActivity),
+    InkDraw(InkDraw),
     Other(String),
 }
 
@@ -356,6 +458,10 @@ impl BrainEvent {
             ev::ERROR => BrainEvent::Error(data(&env)?),
             ev::AX_QUERY => BrainEvent::AxQuery(data(&env)?),
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
+            ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
+            ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
+            ev::INK_DRAW => BrainEvent::InkDraw(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })
@@ -381,8 +487,64 @@ mod tests {
     #[test]
     fn modes_use_wire_names() {
         assert_eq!(serde_json::to_string(&Mode::DryRun).unwrap(), "\"dry-run\"");
+        assert_eq!(serde_json::to_string(&Mode::Guide).unwrap(), "\"guide\"");
         assert_eq!(Mode::parse("drive"), Some(Mode::Drive));
+        assert_eq!(Mode::parse("guide"), Some(Mode::Guide));
         assert_eq!(Mode::default(), Mode::DryRun);
+    }
+
+    #[test]
+    fn parses_live_and_ink_events() {
+        match BrainEvent::parse(
+            r#"{"type":"live.state","data":{"on":true,"provider":"gemini-live","fps":1,"audio_rate":24000}}"#,
+        )
+        .unwrap()
+        {
+            BrainEvent::LiveState(s) => {
+                assert!(s.on);
+                assert_eq!(s.provider.as_deref(), Some("gemini-live"));
+                assert_eq!(s.audio_rate, Some(24_000));
+            }
+            other => panic!("{other:?}"),
+        }
+        match BrainEvent::parse(
+            r#"{"type":"live.transcript","data":{"role":"agent","text":"Pronto","final":true}}"#,
+        )
+        .unwrap()
+        {
+            BrainEvent::LiveTranscript(t) => {
+                assert_eq!(t.role, "agent");
+                assert_eq!(t.text, "Pronto");
+                assert_eq!(t.final_flag, Some(true));
+            }
+            other => panic!("{other:?}"),
+        }
+        match BrainEvent::parse(
+            r#"{"type":"live.activity","data":{"who":"agent","active":false,"interrupted":true}}"#,
+        )
+        .unwrap()
+        {
+            BrainEvent::LiveActivity(a) => {
+                assert_eq!(a.who.as_deref(), Some("agent"));
+                assert_eq!(a.active, Some(false));
+                assert_eq!(a.interrupted, Some(true));
+            }
+            other => panic!("{other:?}"),
+        }
+        match BrainEvent::parse(
+            r##"{"type":"ink.draw","data":{"shape":"rect","params":{"x":10,"y":20,"w":40,"h":30},"color":"#4285ff","ttl_ms":1200}}"##,
+        )
+        .unwrap()
+        {
+            BrainEvent::InkDraw(i) => {
+                assert_eq!(i.shape, "rect");
+                assert!(!i.is_clear());
+                assert_eq!(i.param_f64("x"), Some(10.0));
+                assert_eq!(i.param_f64("w"), Some(40.0));
+                assert!((i.ttl_seconds() - 1.2).abs() < 1e-6);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

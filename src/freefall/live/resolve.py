@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -22,8 +23,11 @@ from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
 
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
-BUTTON_ROLES = {"AXButton", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXTab", "AXMenuItem"}
+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "edit", "textbox", "combobox"}
+BUTTON_ROLES = {
+    "AXButton", "AXMenuButton", "AXPopUpButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXTab", "AXMenuItem",
+    "button", "link", "checkbox", "radiobutton", "tab", "menuitem",
+}
 ROLE_WORDS: dict[str, set[str]] = {
     "field": TEXT_ROLES,
     "box": TEXT_ROLES,
@@ -32,23 +36,57 @@ ROLE_WORDS: dict[str, set[str]] = {
     "searchbox": TEXT_ROLES,
     "bar": TEXT_ROLES,
     "button": BUTTON_ROLES,
-    "link": {"AXLink"},
-    "checkbox": {"AXCheckBox"},
-    "tab": {"AXTab", "AXRadioButton"},
-    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
+    "link": {"AXLink", "link"},
+    "checkbox": {"AXCheckBox", "checkbox"},
+    "tab": {"AXTab", "AXRadioButton", "tab", "radiobutton"},
+    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem", "menuitem", "menu"},
+    # Portuguese role words (accent-folded and accented keys)
+    "botao": BUTTON_ROLES,
+    "botão": BUTTON_ROLES,
+    "campo": TEXT_ROLES,
+    "aba": {"AXTab", "AXRadioButton", "tab", "radiobutton"},
+    "caixa": TEXT_ROLES | {"AXCheckBox", "checkbox"},
+    "texto": TEXT_ROLES | {"AXStaticText", "text"},
+    "lista": {"AXList", "AXOutline", "AXTable", "AXRow", "AXCell", "list", "listitem", "row", "cell"},
+    "janela": {"AXWindow", "AXSheet", "AXDialog", "window", "dialog"},
+    "icone": BUTTON_ROLES | {"AXImage", "image"},
+    "ícone": BUTTON_ROLES | {"AXImage", "image"},
 }
 ORDINALS = {
     "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
     "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
     "last": -1,
+    # Portuguese ordinals (accent-folded and accented keys)
+    "primeiro": 1, "primeira": 1, "1o": 1, "1a": 1,
+    "segundo": 2, "segunda": 2, "2o": 2, "2a": 2,
+    "terceiro": 3, "terceira": 3, "3o": 3, "3a": 3,
+    "quarto": 4, "quarta": 4, "4o": 4, "4a": 4,
+    "quinto": 5, "quinta": 5,
+    "ultimo": -1, "ultima": -1, "último": -1, "última": -1,
 }
-STOP = {"the", "a", "an", "on", "in", "of", "to", "at", "for", "please", "that", "this", "it", "one", "item", "element", "named", "called", "labeled", "with", "list", "page", "screen", "window", "click", "open", "press", "tap"}
-INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {"AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText"}
+STOP = {
+    "the", "a", "an", "on", "in", "of", "to", "at", "for", "please", "that", "this", "it", "one",
+    "item", "element", "named", "called", "labeled", "with", "list", "page", "screen", "window",
+    "click", "open", "press", "tap",
+    # Portuguese stop words (accent-folded)
+    "o", "os", "um", "uma", "da", "dos", "das", "na", "nos", "nas", "de", "em", "para", "pra", "pro",
+    "por", "favor", "esse", "essa", "este", "esta", "aquele", "aquela", "com", "elemento",
+    "chamado", "chamada", "pagina", "tela", "clica", "clicar", "abre", "abrir", "aperta", "apertar",
+}
+INTERACTIVE = TEXT_ROLES | BUTTON_ROLES | {
+    "AXCell", "AXRow", "AXMenuBarItem", "AXDisclosureTriangle", "AXImage", "AXStaticText",
+    "cell", "row", "listitem", "image", "text",
+}
+
+
+def _fold(text: str) -> str:
+    nfd = unicodedata.normalize("NFD", text.lower())
+    return "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
 
 
 def words(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
+    for w in re.findall(r"[^\W_]+", _fold(text), flags=re.UNICODE):
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
     return out
 

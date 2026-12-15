@@ -1,77 +1,88 @@
-# Freefall Windows (Ultra-Low-Latency Fork)
+# Freefall Windows — Controle do PC por Voz (Estilo Skydive)
 
-Fork de [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) adaptado para **Windows 10/11** com foco em **ultra-baixa latência**, integrando os principais PRs abertos de Windows e performance da comunidade mais recursos nativos Windows que ainda não existiam no upstream.
+Fork de [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) adaptado para **Windows 10/11** com experiência completa de **controle do computador falando pelo microfone** (inspirada no Skydive), foco em **ultra-baixa latência** e operação sem depender de chave `GEMINI_API_KEY` esgotada.
 
-## O que esta versão adiciona ao Windows
+## Comece em 1 clique
 
-### Cliente nativo Windows em Rust (`clients/windows`)
-- **Captura nativa via `Windows.Graphics.Capture` + D3D11 + WIC JPEG** (`#88`): captura de tela cheia (~15–22 ms) e modo Privado por janela (~2 ms) sem capturar outras janelas por cima, sem adicionar crates extras (`Cargo.lock` travado).
-- **UI Automation sem mover o mouse** (`uia_win.rs`): lê apenas a árvore do app alvo (ignorando campos de senha) e executa `Invoke`, `Toggle`, `SelectionItem`, `ExpandCollapse`, `Value` e `SetFocus` em segundo plano.
-- **Drive mode real com `SendInput`** (`input_win.rs`): mouse absoluto em espaço virtual multi-monitor, rolagem, atalhos de teclado com resolução de layout (`VkKeyScanExW`), digitação UTF-16 Unicode (sem mexer no clipboard), recusa se o usuário estiver segurando modificador e soltura automática de teclas/botões em `release_all()` e `Drop`.
-- **Kill switch global e user takeover** (`hook_win.rs`): hooks Win32 listen-only (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`) com `dwExtraInfo = 0x05C7_D1FE`. Pressionar **Esc duas vezes em 1 segundo** de qualquer janela interrompe tudo imediatamente; mexer no mouse/teclado em Drive mode devolve o controle ao usuário.
-- **Comando `open` nativo** (`open.rs` + `input_win.rs`): abre apps conhecidos (`Notepad`, `Chrome`, `VS Code`, `Terminal`, `Settings`, etc.), pastas do usuário (`Downloads`, `Documents`, etc.) e URLs `http(s)` seguras via `ShellExecuteW` (recusa `file:`, `javascript:`, credenciais e metacaracteres).
-- **Polling adaptativo com gate de mudança de frame** (`capture_win.rs` + `runner.rs`): captura imediata pós-ação e polling configurável (`--frame-interval-ms 100`, padrão 100 ms) que não re-lê a GPU nem re-codifica JPEG quando a tela não mudou.
-- **Fala local via Windows SAPI** (`#242`, `--tts system|off`), paridade total do parser de comandos (`#178`) e códigos de saída corretos (`#294`).
-
-### Otimizações de latência no cérebro Python (`src/freefall`)
-- **AX Fast Path sem visão (`#65`)**: tenta um turno só-texto sobre a tabela UI Automation (`#N`) antes de enviar screenshot (~240 ms vs 0,8–3 s).
-- **Gemini 4 com `thinkingLevel: "low"` e Live API corrigida (`#179`)**: evita o raciocínio `high` padrão que travava `gemini-4-hydrogen`, `gemini-4-neon` e `gemini-3.8-flash`, e corrige `NON_BLOCKING` / áudio 16 kHz / `toolCallCancellation` no `gemini-4-live`.
-- **OpenRouter por throughput + `stale()` tolerante a JPEG + comandos instantâneos Windows (`#181`, `#221`, `#280`)**: roteamento `sort: throughput`, menos falsos `stale_target` e comandos instantâneos (~1 ms, zero chamada de IA) adaptados para `Ctrl`/`Alt` no Windows (`zoom in/out`, `new tab`, `close tab`, `close window`, `go back/forward`, `refresh`, `copy/paste/undo/redo/select all`).
-- **Ranking e recorte de elementos UIA (`#187`)**: mantém apenas os 40 elementos mais relevantes para a tarefa (`element_budget = 40`), reduzindo tokens e TTFT.
-- **Agendador de frames frescos no modo Live (`#285`)**: reduz pela metade a idade mediana dos frames enviados ao modelo Live.
-- **Live local com KV-cache especulativo (`#202`) e streaming ASR via WebSocket (`#183`)**: pré-codifica a tela no `VAD(start)` em VLMs locais e faz streaming incremental de áudio (Deepgram ou servidor local Sherpa-ONNX / WhisperLiveKit).
-- **Compatibilidade Windows completa (`#185`, `#191`, `#205`, `#215`, `#243`, `#249`, `#273`, `#278`, `#281`, `#283`, `#286`, `#290`, `#291`, `#299`)**: precisão exata de pixels no `SendInput` Python, leitura de configs UTF-8 BOM gerados pelo PowerShell e suíte de testes 100% verde no Windows.
-
-## Instalação rápida no Windows
-
-Pré-requisitos: Windows 10 (1903+) ou Windows 11, Rust (`rustup`), `uv` ou Python 3.12+.
+Clique duplo em **`Freefall Voice.cmd`** na raiz do projeto, ou rode no PowerShell:
 
 ```powershell
-# 1. Ambiente Python
-uv venv --python 3.12 .venv
-uv pip install --python .venv\Scripts\python.exe -e ".[dev,voice]"
+cd C:\Users\binho\OpenBot\Shared\projects\freefall
+.\scripts\run-windows.ps1 -Command voice -AllowDrive
+```
 
-# 2. Compilar cliente nativo Windows (use caminho curto no CARGO_TARGET_DIR)
-$env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --release --manifest-path clients\Cargo.toml -p freefall-windows
+Isso inicia automaticamente o cérebro local (`freefall serve --config freefall.windows.toml`) + o cliente nativo em Rust (`freefall-windows.exe --daemon --live-voice`) com:
 
-# 3. Verificar tudo (pytest + cargo test + fixture UIA)
+- **HUD flutuante estilo Skydive** no topo da tela (orb luminoso animado com anel sensível à voz, pill `Ouvindo •`, botões rápidos de Microfone/Texto/Parar, bolha de transcrição/resposta, pill interativo de confirmação com contagem regressiva e camada **Ink** para círculos/setas/destaques), invisível à captura de tela (`WDA_EXCLUDEFROMCAPTURE`).
+- **Ícone na bandeja do sistema (System Tray)** para alternar microfone, abrir barra de texto, trocar modo (`Drive`, `Guia`, `Dry-Run`) ou encerrar.
+- **Voz 100% offline na RTX 3080**: `faster-whisper` (`local-whisper:small`, ~104 ms em `cuda/float16`, português nativo, zero chave de API, fallback automático para CPU `int8`).
+- **Comandos instantâneos em português (~1 ms, zero IA)**: `abre o chrome`, `abre o bloco de notas`, `abre downloads`, `rola pra baixo`, `rola pra cima`, `dá zoom`, `tira zoom`, `nova aba`, `fecha aba`, `próxima aba`, `aba anterior`, `volta`, `avança`, `atualiza`, `copia`, `cola`, `desfaz`, `refaz`, `seleciona tudo`, `apaga`, `dá enter`, `clica aqui`, `clique duplo`, `botão direito`, `digita ...`, `continua rolando`, `para`/`cancela`.
+- **Cérebro zero-key (`claude-cli:haiku`)**: usa seu login local do Claude Code (`claude-haiku-5-5`) travado sem ferramentas externas + worker pré-aquecido + visão `stream-json` + **AX Fast Path** (tenta agir só pelo texto dos botões UIA antes de enviar imagem). Também compatível em 1 linha com `ollama:qwen2.5vl:7b`, `gemini:gemini-4-hydrogen`, `gemini-live:gemini-4-live`, `openrouter:...` ou `fake:demo`.
+- **Fala local em português**: Windows SAPI5 seleciona automaticamente **Microsoft Maria Desktop (`pt-BR`)** para respostas em português (e `en-US` para inglês).
+
+## Atalhos globais de voz e segurança
+
+| Atalho | Ação |
+|---|---|
+| `Ctrl + Shift + Espaço` | Liga / pausa a escuta contínua hands-free (modo Live estilo Skydive) |
+| `Ctrl + Espaço` *(segurar)* | Push-to-talk (fala enquanto segura e executa ao soltar na posição do mouse) |
+| `Ctrl + Alt + Espaço` | Abre / fecha a barra rápida de texto flutuante (alternância imediata voz ↔ texto) |
+| `Esc` *(1 vez)* | Cala a fala (TTS) e limpa anotações Ink na tela imediatamente |
+| `Esc` *(2 vezes em < 1 s)* | **Freio de emergência global**: interrompe qualquer tarefa, solta teclas/botões e pausa o microfone |
+| *Mexer o mouse / teclar* | Devolve o controle imediatamente ao usuário durante ações em Drive mode |
+| *Falar "para" / "cancela"* | Barge-in por voz: cancela a tarefa em andamento sem chamar a IA |
+| *Falar "sim" / "não"* | Responde confirmações de ações sensíveis (enviar, apagar, pagar) por voz |
+
+## Modos disponíveis
+
+```powershell
+# Controle completo por voz (mouse, teclado, abrir apps e Ink)
+.\scripts\run-windows.ps1 -Command voice -Mode drive -AllowDrive
+
+# Modo Guia (apenas responde e desenha círculos/setas Ink na tela — nunca clica)
+.\scripts\run-windows.ps1 -Command voice -Mode guide
+
+# Modo teste seguro (mostra e planeja tudo sem clicar)
+.\scripts\run-windows.ps1 -Command voice -Mode dry-run
+
+# Modo daemon para controle via OpenBot (agente Freefall Piloto em Gemini 4 Hydrogen low)
+.\scripts\run-windows.ps1 -Command daemon -Mode drive -AllowDrive
+```
+
+## Trocar de modelo / provedor
+
+Edite `provider`, `stt` ou `live_provider` em [freefall.windows.toml](freefall.windows.toml), ou passe direto na linha de comando:
+
+```powershell
+# Usar Ollama local na RTX 3080 (100% offline):
+.\scripts\run-windows.ps1 -Command voice -AllowDrive -Provider ollama:qwen2.5vl:7b
+
+# Usar Gemini 4 Hydrogen (quando a chave tiver cota):
+.\scripts\run-windows.ps1 -Command voice -AllowDrive -Provider gemini:gemini-4-hydrogen
+
+# Usar apenas comandos instantâneos (~1 ms, sem IA):
+.\scripts\run-windows.ps1 -Command voice -AllowDrive -Provider fake:demo
+```
+
+## Servidor MCP e agente OpenBot (`Freefall Piloto — Hydrogen low`)
+
+O servidor MCP `freefall` (`freefall mcp --config freefall.windows.toml`) conecta-se automaticamente ao `freefall-windows.exe --daemon` rodando em segundo plano pelo canal de controle local Windows e expõe:
+
+- `freefall_observe` (captura WGC 16 ms + estado da sessão)
+- `freefall_act` (cliques, atalhos, digitação, `open`, `scroll` via `SendInput` / UI Automation)
+- `freefall_run_task`, `freefall_task_status`, `freefall_tasks`, `freefall_stop`
+- `freefall_draw_ink` (círculos, setas, retângulos, destaques e rótulos na tela)
+- `freefall_say` (exibe bolha no HUD e fala em português via SAPI5)
+- `freefall_decide`, `freefall_point`, `freefall_set_mode`
+
+Com o agente dedicado **Freefall Piloto** (`Gemini 4 Hydrogen`, esforço `low`) no OpenBot, você também pode mandar comandos pelo chat, WhatsApp ou Discord com latência mínima.
+
+## Build e verificação
+
+```powershell
+# Compilar binário release para dist\freefall-windows.exe
+.\scripts\run-windows.ps1 -Command build
+
+# Rodar suíte completa (pytest + cargo test + clippy + fixture UIA)
 .\scripts\verify-windows.ps1 -BuildRelease
 ```
-
-## Como usar
-
-```powershell
-# Diagnóstico do ambiente
-.\scripts\run-windows.ps1 -Command doctor
-
-# Listar janelas e árvore UI Automation (read-only)
-.\scripts\run-windows.ps1 -Command windows
-.\scripts\run-windows.ps1 -Command elements -Private notepad
-
-# Testar captura WGC real (tela cheia ou janela privada)
-.\scripts\run-windows.ps1 -Command snap -Out screen.jpg
-.\scripts\run-windows.ps1 -Command snap -Private notepad -Out notepad.jpg
-
-# Terminal 1: iniciar o cérebro com o preset de ultra-baixa latência
-$env:GEMINI_API_KEY = "sua-chave"
-.\scripts\run-windows.ps1 -Command brain
-
-# Terminal 2: conectar o cliente Windows
-# Dry-run (padrão seguro — planeja sem clicar):
-.\scripts\run-windows.ps1 -Command client -Mode dry-run -Text "scroll down"
-
-# Background (atua via UI Automation sem mover seu mouse):
-.\scripts\run-windows.ps1 -Command client -Mode background -Private notepad -Text "type hello"
-
-# Drive mode (mouse e teclado reais — exige --allow-drive e hooks Esc duplo ativos):
-.\scripts\run-windows.ps1 -Command client -Mode drive -AllowDrive -FrameIntervalMs 80 -Text "open notepad"
-```
-
-## Uso como servidor MCP (OpenBot / Claude / Codex / Cursor)
-
-```powershell
-.\scripts\run-windows.ps1 -Command mcp
-```
-
-O servidor MCP expõe `freefall_observe`, `freefall_run_task`, `freefall_act`, `freefall_decide`, `freefall_point`, `freefall_stop` e `freefall_set_mode` sobre stdio, pronto para ser controlado por um agente rápido (como **Gemini 4 Hydrogen** no OpenBot).

@@ -45,7 +45,10 @@ windows = { workspace = true, features = [
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",
-  # Local speech, double Escape, SendInput drive mode, low-level hooks and open.
+  # Local speech, audio I/O (waveIn/waveOut), double Escape, SendInput drive mode,
+  # low-level hooks, HUD overlay, tray icon, and open.
+  "Win32_Media",
+  "Win32_Media_Audio",
   "Win32_Media_Speech",
   "Win32_System_Console",
   "Win32_System_LibraryLoader",

@@ -358,3 +358,110 @@ fn no_voice_or_a_failed_line_never_loses_text_or_ends_the_session() {
         }
     }
 }
+
+#[test]
+fn guide_mode_refuses_input_but_allows_non_input_commands() {
+    let (mut c, mut brain, h) = session(Mode::Guide, false);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let r = command(&mut brain, &mut c, json!([
+        {"cmd_id": "c1", "line": "say \"Olhe aqui\"", "frame_seq": 1, "mode": "guide"},
+        {"cmd_id": "c2", "line": "click 100 100", "frame_seq": 1, "mode": "guide"},
+        {"cmd_id": "c3", "line": "open \"Notepad\"", "frame_seq": 1, "mode": "guide"},
+    ]));
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(r[0]["observed"]["via"], json!("noop"));
+    assert_eq!(r[1]["ok"], json!(false));
+    assert_eq!(r[1]["error"], json!("bad_command: guide mode never posts input"));
+    assert_eq!(r[2]["ok"], json!(false));
+    assert_eq!(r[2]["error"], json!("bad_command: guide mode never posts input"));
+    assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn interactive_confirm_waits_for_explicit_reply() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, _) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.confirm = ConfirmPolicy::Interactive;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+
+    brain.say("confirm.request", json!({"confirm_id": "k9", "cmd_id": "c9", "summary": "enviar", "countdown_s": 60}));
+    let ev = c.pump(T).unwrap();
+    assert!(matches!(ev, Some(BrainEvent::ConfirmRequest(r)) if r.confirm_id == "k9"));
+    assert!(brain.idle(), "interactive confirm must not auto-reply");
+    c.reply_confirm("k9", true).unwrap();
+    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k9", "approved": true}));
+}
+
+#[test]
+fn live_audio_voice_out_and_clear_stop_recovery() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct MockVoiceOut {
+        chunks: Rc<RefCell<Vec<Vec<u8>>>>,
+        flushes: Rc<RefCell<u32>>,
+    }
+    impl freefall_client_core::backend::VoiceOut for MockVoiceOut {
+        fn play_pcm(&mut self, pcm: &[u8]) {
+            self.chunks.borrow_mut().push(pcm.to_vec());
+        }
+        fn flush(&mut self) {
+            *self.flushes.borrow_mut() += 1;
+        }
+    }
+
+    let (client_end, brain_end) = mem_pair();
+    let (backends, _) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.live_capable = true;
+    let vo = MockVoiceOut::default();
+    let chunks = vo.chunks.clone();
+    let flushes = vo.flushes.clone();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends).with_voice_out(Some(Box::new(vo)));
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    let caps = create["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("live")));
+    assert!(caps.contains(&json!("voice.out")));
+
+    // Outbound live control + audio streaming
+    c.start_live(Some("local")).unwrap();
+    assert_eq!(brain.expect("live.start"), json!({"provider": "local"}));
+    c.send_audio_chunk(&[1, 2, 3, 4]).unwrap();
+    assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 1}));
+    c.send_audio_end(Some(Point { x: 10.0, y: 20.0 })).unwrap();
+    assert_eq!(brain.expect("input.audio.end"), json!({"pointer": {"x": 10.0, "y": 20.0}}));
+
+    // Inbound VoiceOut binary frame + interruption flush + live.state(on=false) flush
+    brain.0.send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[9, 8, 7, 6])).unwrap();
+    assert_eq!(c.pump(Duration::ZERO).unwrap(), None);
+    assert_eq!(*chunks.borrow(), vec![vec![9, 8, 7, 6]]);
+
+    brain.say("live.activity", json!({"who": "agent", "active": false, "interrupted": true}));
+    c.pump(T).unwrap();
+    assert_eq!(*flushes.borrow(), 1);
+
+    brain.say("live.state", json!({"on": false, "provider": "local"}));
+    c.pump(T).unwrap();
+    assert_eq!(*flushes.borrow(), 2);
+
+    // Double-Esc kill latch and clear_stop recovery for daemon mode
+    let esc = |t| UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t };
+    assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
+    assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
+    brain.expect("computer.input.nack");
+    assert!(c.stopped());
+    c.clear_stop();
+    assert!(!c.stopped());
+    c.stop_live().unwrap();
+    assert_eq!(brain.expect("live.stop"), json!({}));
+}

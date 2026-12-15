@@ -140,6 +140,7 @@ class Session:
         self.consent = False
         self.serial = 0
         self.pending = {}
+        self.pending_confirm = None
         self.audio = bytearray()
         self._stt_stream = None
         self.job = None
@@ -182,6 +183,8 @@ class Session:
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        if kind == "say" and self.live is not None and hasattr(self.live, "note_tts_text"):
+            self.live.note_tts_text(str(data.get("text") or ""))
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
@@ -211,6 +214,8 @@ class Session:
 
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
+        if kind == "confirm.request":
+            self.pending_confirm = key
         try:
             await self.emit(kind, **data)
             return await asyncio.wait_for(future, timeout)
@@ -218,11 +223,25 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            if self.pending_confirm == key:
+                self.pending_confirm = None
 
     def resolve(self, key, value):
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+
+    def reply_confirm(self, approved: bool) -> bool:
+        """Resolve the active pending confirmation (e.g. from voice), if any."""
+        key = self.pending_confirm
+        if not key:
+            return False
+        future = self.pending.get(key)
+        self.pending_confirm = None
+        if future and not future.done():
+            future.set_result(bool(approved))
+            return True
+        return False
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:
@@ -408,19 +427,23 @@ class Session:
                             }
                         )
             case "input.audio.end":
-                if (
-                    not self.audio
-                    or self.transcription
-                    and not self.transcription.done()
-                ):
-                    raise ValueError("missing audio or busy")
+                # Guard against empty PTT taps, live-mode stray events, or overlapping audio (#200).
+                if self.live is not None or not self.audio:
+                    self.audio.clear()
+                    self._abort_stt_stream()
+                    return
+                if self.transcription and not self.transcription.done():
+                    self.audio.clear()
+                    self._abort_stt_stream()
+                    return
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
+                pcm = bytes(self.audio)
+                self.audio.clear()
                 bridge, self._stt_stream = self._stt_stream, None
                 self.transcription = asyncio.create_task(
-                    self.listen(bytes(self.audio), bridge, pointer=_point(d.get("pointer")))
+                    self.listen(pcm, bridge, pointer=_point(d.get("pointer")))
                 )
-                self.audio.clear()
             case "input.text.append":
                 await self.start(d["text"], pointer=_point(d.get("pointer")))
             case "client.state":
@@ -703,11 +726,10 @@ class Session:
         spec = provider or cfg.live_provider
         if spec == "local" or spec.startswith("local:"):
             agent = LocalLiveAgent(self, silence_ms=max(350, int(cfg.live_silence_ms)))
-            await agent.start()
             self.live = agent
             self.audio.clear()
-            await self.emit("live.state", on=True, provider=agent.backend.name, fps=agent.backend.max_fps, audio_rate=24000)
-            await self.label("Listening")
+            self._abort_stt_stream()
+            await agent.start()
             return
         backend = make_backend(spec, cfg, silence_ms=cfg.live_silence_ms)
         grounder = None
@@ -734,16 +756,23 @@ class Session:
         await self.label("Listening")
 
     async def live_stop(self, notify=True, *, disconnected=False):
+        from ..live.local_live import LocalLiveAgent
+
         agent, self.live = self.live, None
         if agent is None:
             return
+        is_local = isinstance(agent, LocalLiveAgent)
         try:
-            await agent.close()
+            if is_local:
+                await agent.close(notify=False)
+            else:
+                await agent.close()
         finally:
             # A replacement may have started while the old backend was closing.
             if notify and self.live is None:
                 detail = {"error": "live session closed"} if disconnected else {}
-                await self.emit("live.state", on=False, provider=agent.backend.name, **detail)
+                provider_name = "local" if is_local else agent.backend.name
+                await self.emit("live.state", on=False, provider=provider_name, **detail)
 
     async def ax_query(self):
         """Actionable elements of the session's target app (only that app when
@@ -892,5 +921,52 @@ class Session:
                     images=self.ring.latest(),
                 )
                 return [asdict(a) for a in answers]
+            case "draw_ink":
+                if self.local or self.ws is None:
+                    return dict(ok=False, offline=True, message="no live client connected")
+                raw_kind = str(args.get("kind") or "").strip().lower()
+                shape = {"box": "rect", "highlight": "rect"}.get(raw_kind, raw_kind)
+                if shape not in ("circle", "rect", "arrow", "line", "text", "clear"):
+                    raise ValueError(f"unknown ink kind {raw_kind!r}")
+                params = {}
+                if shape != "clear":
+                    x = args.get("x")
+                    y = args.get("y")
+                    if (
+                        type(x) not in (int, float)
+                        or type(y) not in (int, float)
+                        or not (math.isfinite(x) and math.isfinite(y))
+                    ):
+                        raise ValueError("draw_ink requires finite numeric x and y")
+                    params["x"] = x
+                    params["y"] = y
+                    for key in ("x2", "y2", "w", "h", "radius"):
+                        val = args.get(key)
+                        if val is not None:
+                            if type(val) not in (int, float) or not math.isfinite(val):
+                                raise ValueError(f"draw_ink {key} must be a finite number")
+                            params[key] = val
+                    if shape in ("arrow", "line") and "x2" in params and "y2" in params:
+                        params["x1"] = x
+                        params["y1"] = y
+                    if shape == "circle" and "radius" in params:
+                        params["r"] = params["radius"]
+                    if args.get("text") is not None:
+                        params["text"] = str(args["text"])[:200]
+                color = str(args.get("color") or "#4285ff")
+                ttl_s = args.get("ttl_s", 6.0)
+                if type(ttl_s) not in (int, float) or not math.isfinite(ttl_s) or ttl_s < 0:
+                    raise ValueError("draw_ink ttl_s must be a non-negative number")
+                ttl_ms = int(round(ttl_s * 1000))
+                await self.emit("ink.draw", shape=shape, params=params, color=color, ttl_ms=ttl_ms)
+                return dict(ok=True, shape=shape, params=params, color=color, ttl_ms=ttl_ms)
+            case "say":
+                if self.local or self.ws is None:
+                    return dict(ok=False, offline=True, message="no live client connected")
+                text = str(args.get("text") or "").strip()
+                if not text:
+                    raise ValueError("say requires non-empty text")
+                await self.emit("say", text=text[:1000])
+                return dict(ok=True, text=text[:1000])
             case _:
                 raise ValueError("unknown operation")

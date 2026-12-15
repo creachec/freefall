@@ -414,7 +414,7 @@ def test_sdk_tools():
             create_connected_server_and_client_session(build(s)) as c,
         ):
             tools = (await c.list_tools()).tools
-            assert len(tools) == 9 and all(
+            assert len(tools) == 11 and all(
                 t.description and t.inputSchema for t in tools
             )
             assert (await c.call_tool("freefall_observe", {})).content[

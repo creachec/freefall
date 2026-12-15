@@ -38,11 +38,20 @@ class EnergyVAD:
     _active: bool = False
     _buf: bytearray = field(default_factory=bytearray)
     _pre: list[bytes] = field(default_factory=list)
+    _pre_bytes: int = 0
     _total_samples: int = 0
 
     @property
     def _t(self) -> float:
         return self._total_samples / self.rate
+
+    def _reset_utterance(self) -> None:
+        self._active = False
+        self._voiced_samples = 0
+        self._silent_samples = 0
+        self._buf = bytearray()
+        self._pre = []
+        self._pre_bytes = 0
 
     def feed(self, pcm: bytes) -> list[VADEvent]:
         # Count PCM16 samples so fractional milliseconds survive across chunks.
@@ -54,12 +63,21 @@ class EnergyVAD:
             self.noise_db = 0.95 * self.noise_db + 0.05 * db
         out: list[VADEvent] = []
         if not self._active:
-            self._pre = (self._pre + [pcm])[-10:]
             self._voiced_samples = self._voiced_samples + samples if voiced else 0
+            if pcm:
+                self._pre.append(pcm)
+                self._pre_bytes += len(pcm)
+                # Keep ~300 ms of pre-roll AND every short frame that contributed
+                # to the current speech onset (#226).
+                keep_bytes = max(int(self.rate * 0.3), self._voiced_samples) * 2
+                while len(self._pre) > 1 and (self._pre_bytes - len(self._pre[0])) >= keep_bytes:
+                    self._pre_bytes -= len(self._pre.pop(0))
             if self._voiced_samples * 1000 >= self.start_ms * self.rate:
                 self._active = True
                 self._silent_samples = 0
                 self._buf = bytearray(b"".join(self._pre))
+                self._pre = []
+                self._pre_bytes = 0
                 out.append(VADEvent("start", t=self._t))
             return out
         self._buf.extend(pcm)
@@ -70,15 +88,12 @@ class EnergyVAD:
             or len(self._buf) / 2 / self.rate >= self.max_utterance_s
         ):
             out.append(VADEvent("end", bytes(self._buf), self._t))
-            self._active = False
-            self._voiced_samples = 0
-            self._buf = bytearray()
-            self._pre = []
+            self._reset_utterance()
         return out
 
     def flush(self) -> list[VADEvent]:
+        events: list[VADEvent] = []
         if self._active and self._buf:
-            self._active = False
-            pcm, self._buf = bytes(self._buf), bytearray()
-            return [VADEvent("end", pcm, self._t)]
-        return []
+            events.append(VADEvent("end", bytes(self._buf), self._t))
+        self._reset_utterance()
+        return events

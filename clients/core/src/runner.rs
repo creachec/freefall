@@ -38,6 +38,10 @@ pub struct Args {
     pub allow_drive: bool,
     pub confirm: ConfirmPolicy,
     pub frame_interval_ms: u64,
+    pub daemon: bool,
+    pub live_voice: bool,
+    pub live_provider: Option<String>,
+    pub hud: Option<bool>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -52,6 +56,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         allow_drive: false,
         confirm: ConfirmPolicy::Deny,
         frame_interval_ms: 100,
+        daemon: false,
+        live_voice: false,
+        live_provider: None,
+        hud: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -59,11 +67,25 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
-            "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background or drive")?,
+            "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, drive or guide")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
             "--allow-drive" => a.allow_drive = true,
+            "--daemon" => a.daemon = true,
+            "--live-voice" => {
+                a.live_voice = true;
+                a.daemon = true;
+            }
+            "--live-provider" => {
+                let spec = value()?;
+                if spec.trim().is_empty() {
+                    return Err("--live-provider needs a non-empty provider spec".into());
+                }
+                a.live_provider = Some(spec);
+            }
+            "--hud" => a.hud = Some(true),
+            "--no-hud" => a.hud = Some(false),
             "--confirm" => {
                 a.confirm = match value()?.as_str() {
                     "allow" => ConfirmPolicy::Approve,
@@ -98,15 +120,19 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|drive] [--allow-drive] [--confirm allow|deny] [--private NAME] [--seconds N] [--frame-interval-ms N] [--tts system|off]";
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|drive|guide] [--allow-drive] [--confirm allow|deny] [--private NAME] [--seconds N] [--frame-interval-ms N] [--tts system|off] [--daemon] [--live-voice] [--live-provider SPEC] [--hud|--no-hud]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 
 impl Args {
-    fn system_speech(&self) -> bool {
+    pub fn system_speech(&self) -> bool {
         self.tts == Some(Tts::System) || (!self.fake && self.tts.is_none())
+    }
+
+    pub fn hud_enabled(&self) -> bool {
+        self.hud.unwrap_or((self.daemon || self.live_voice) && !self.fake)
     }
 }
 
@@ -501,6 +527,21 @@ mod tests {
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(), Some("FixtureApp"));
+        assert_eq!(parse_args(&s(&["--mode", "guide"])).unwrap().mode, Mode::Guide);
+    }
+
+    #[test]
+    fn daemon_live_voice_and_hud_flags() {
+        let d = parse_args(&s(&["--daemon"])).unwrap();
+        assert!(d.daemon && !d.live_voice && d.hud_enabled());
+        let lv = parse_args(&s(&["--live-voice", "--live-provider", "local"])).unwrap();
+        assert!(lv.daemon && lv.live_voice && lv.hud_enabled());
+        assert_eq!(lv.live_provider.as_deref(), Some("local"));
+        assert!(!parse_args(&s(&["--daemon", "--no-hud"])).unwrap().hud_enabled());
+        assert!(!parse_args(&s(&["--daemon", "--fake"])).unwrap().hud_enabled());
+        assert!(parse_args(&s(&["--daemon", "--fake", "--hud"])).unwrap().hud_enabled());
+        assert!(!parse_args(&s(&[])).unwrap().hud_enabled());
+        assert!(parse_args(&s(&["--live-provider", "  "])).is_err());
     }
 
     #[test]

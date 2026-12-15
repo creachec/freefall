@@ -98,6 +98,15 @@ pub trait Speech {
     fn speaking(&self) -> bool;
 }
 
+/// Real-time streaming voice playback for binary `VoiceOut` frames
+/// (24 kHz mono little-endian signed 16-bit PCM).
+pub trait VoiceOut {
+    /// Queue a PCM16 audio chunk for immediate playback.
+    fn play_pcm(&mut self, pcm: &[u8]);
+    /// Immediately silence and discard all queued audio (barge-in / Escape).
+    fn flush(&mut self);
+}
+
 /// Required OS backends. Speech can be attached separately to the client.
 pub struct Backends {
     pub capture: Box<dyn Capture>,

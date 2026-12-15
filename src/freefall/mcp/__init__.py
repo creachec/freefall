@@ -51,8 +51,9 @@ class Decision(BaseModel):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, config_path: str | Path | None = None):
         self.local = None
+        self.config_path = config_path
 
     async def close(self):
         if self.local:
@@ -105,7 +106,8 @@ class Bridge:
                 await self.close()
                 return response["value"]
         if not self.local:
-            self.local = Session(load_config())
+            cfg = load_config(self.config_path) if self.config_path is not None else load_config()
+            self.local = Session(cfg)
         return await self.local.call(op, **args)
 
 
@@ -193,19 +195,54 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Select a supported input mode while idle. Only the app can grant drive consent."""
         return await bridge.call("set_mode", mode=mode)
 
+    @m.tool()
+    async def freefall_draw_ink(
+        kind: str,
+        x: float,
+        y: float,
+        x2: float | None = None,
+        y2: float | None = None,
+        w: float | None = None,
+        h: float | None = None,
+        radius: float | None = None,
+        text: str | None = None,
+        color: str | None = None,
+        ttl_s: float = 6.0,
+    ) -> dict:
+        """Draw a temporary ink annotation (circle, rect, arrow, line, text, or clear) on the live client overlay."""
+        return await bridge.call(
+            "draw_ink",
+            kind=kind,
+            x=x,
+            y=y,
+            x2=x2,
+            y2=y2,
+            w=w,
+            h=h,
+            radius=radius,
+            text=text,
+            color=color,
+            ttl_s=ttl_s,
+        )
+
+    @m.tool()
+    async def freefall_say(text: str) -> dict:
+        """Show a speech card on the live HUD and speak `text` via the client's local TTS."""
+        return await bridge.call("say", text=text)
+
     return m
 
 
-def run(http):
+def run(http, *, config_path: str | Path | None = None):
     if not http:
-        return build().run()
+        return build(Bridge(config_path)).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
-        bridge = Bridge()
+        bridge = Bridge(config_path)
         try:
             await build(bridge, host, int(port), http=True).run_streamable_http_async()
         finally:
