@@ -194,6 +194,11 @@ class SessionBrain(Brain):
         name = self.executor.s.state.get("frontmost_app")
         return name if isinstance(name, str) else None
 
+    def focused_element(self) -> dict | None:
+        """The client's last reported AX focus ({role, title}), or None."""
+        focus = self.executor.s.state.get("ax_focus")
+        return focus if isinstance(focus, dict) else None
+
     async def _dispatch(self, cmd, timing, frame, assessment=None):
         if cmd.verb == "point" or self.refuses(cmd):
             # Not sent to the client: the pointer lane returns lines, and each

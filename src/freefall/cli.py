@@ -522,7 +522,7 @@ async def _run_async(args, cfg: Config) -> int:
         config=BrainConfig(max_turns=cfg.max_turns, max_seconds=cfg.max_seconds, max_tokens=cfg.max_tokens,
                            frames_per_turn=cfg.frames_per_turn, app_response_timeout_s=cfg.app_response_timeout_s,
                            coordinate_space=cfg.coordinate_space,
-                           ax_fast_path=cfg.ax_fast_path,
+                           ax_fast_path=cfg.ax_fast_path, element_budget=cfg.element_budget,
                            dry_run=not live, show_events=not args.quiet),
     )
 

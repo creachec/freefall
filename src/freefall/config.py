@@ -20,6 +20,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .elements import MAX_ELEMENTS
+
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "openai": ["OPENAI_API_KEY"],
@@ -128,6 +130,7 @@ class Config:
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
     ax_fast_path: bool = False  # try a text-only AX element turn before sending the screenshot
+    element_budget: int = MAX_ELEMENTS  # max element rows in each planner prompt
 
     # safety
     risk_threshold: float = 0.6  # normalized 0..1; at or above needs confirmation
@@ -176,6 +179,10 @@ class Config:
 
     key_envs: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_KEY_ENVS.items()})
     base_urls: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_BASE_URLS))
+
+    def __post_init__(self) -> None:
+        if type(self.element_budget) is not int or self.element_budget < 1:
+            raise ValueError(f"config 'element_budget' must be an integer >= 1, got {self.element_budget!r}")
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -256,7 +263,10 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
         elif key in names:
-            setattr(cfg, key, _checked(key, getattr(cfg, key), value))
+            checked = _checked(key, getattr(cfg, key), value)
+            if key == "element_budget" and checked < 1:
+                raise ValueError(f"config 'element_budget' must be an integer >= 1, got {checked!r}")
+            setattr(cfg, key, checked)
 
 
 def _coerce(current: Any, raw: str) -> Any:
@@ -309,6 +319,8 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             setattr(cfg, name, _coerce(getattr(cfg, name), os.environ[env]))
     if overrides:
         _apply(cfg, {k: v for k, v in overrides.items() if v is not None})
+    if cfg.element_budget < 1:
+        raise ConfigError(f"config 'element_budget' must be an integer >= 1, got {cfg.element_budget!r}")
     return cfg
 
 

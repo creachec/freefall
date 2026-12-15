@@ -426,6 +426,7 @@ class Session:
                 frames_per_turn=cfg.frames_per_turn,
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
+                element_budget=cfg.element_budget,
                 guide=guide,
                 background=self.mode == "background",
                 ax_fast_path=cfg.ax_fast_path,

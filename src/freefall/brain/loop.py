@@ -20,11 +20,12 @@ from ..act.executor import ExecResult
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from ..commands import (
-    GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected, coordinate_space, element_name,
-    parse_line, quote,
+    ELEMENT_REF_VERBS, GUIDE_VERBS, MAX_LABEL_CHARS, MUTATING, NORM1000, Command, LineParser, Rejected,
+    coordinate_space, element_name, parse_line, quote,
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..elements import MAX_ELEMENTS
 from ..providers.base import Message, Provider
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
@@ -56,6 +57,9 @@ class BrainConfig:
     # How the planner writes X Y: "auto" (the provider's convention), "pixels"
     # or "norm1000" (a 0-1000 grid, converted to the frame's pixels).
     coordinate_space: str = "auto"
+    # Maximum accessibility element rows in each planner prompt; rows over
+    # budget are ranked by relevance and the rest are hidden.
+    element_budget: int = MAX_ELEMENTS
     # Guide mode: the teaching prompt, and every line outside GUIDE_VERBS is
     # refused here before the safety gate or the client sees it. A turn that
     # does not ask to inspect ends the run: the user acts next.
@@ -69,6 +73,10 @@ class BrainConfig:
     # (no screenshot) first and fall back to vision on NEED_VISION or any
     # rejected/invalid line. Cuts latency dramatically for local VLMs.
     ax_fast_path: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.element_budget) is not int or self.element_budget < 1:
+            raise ValueError(f"element_budget must be an integer >= 1, got {self.element_budget!r}")
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -198,6 +206,7 @@ class Brain:
         self._refused_turn = False  # background: a global shortcut was refused, skip the rest of the turn
         self._opened: str | None = None  # name of the last `open "..."` that ran
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
+        self.recent_elements: list[int] = []  # element ids used recently, oldest first
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
@@ -206,6 +215,17 @@ class Brain:
     def _log(self, type_: str, **fields) -> None:
         if self.telemetry:
             self.telemetry.event(type_, **fields)
+
+    def focused_element(self) -> dict | None:
+        """The client's reported AX focus ({role, title}), or None."""
+        return None
+
+    def _remember_element(self, n) -> None:
+        if type(n) is not int:
+            return
+        if n in self.recent_elements:
+            self.recent_elements.remove(n)
+        self.recent_elements.append(n)
 
     def interrupt(self, reason: str = "user input") -> None:
         """Called from the input monitor (any thread) when the user takes over."""
@@ -384,6 +404,8 @@ class Brain:
             self._finish_timing(timing)
             return
         res = await self.executor.execute(cmd, frame)
+        if cmd.verb in ELEMENT_REF_VERBS and res.error is None:
+            self._remember_element(cmd.args.get("el"))
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
@@ -562,6 +584,19 @@ class Brain:
                 t.feedback_t = request_t
         cursor_px = self._cursor_px(frame)
         a = self.tasks.active()
+        notes = self.tasks.notes(a.id if a else None)
+        if table:
+            query = self.task + ("\n" + notes[-1] if notes else "")
+            selected, dropped = table.select(
+                query,
+                budget=self.cfg.element_budget,
+                focused=self.focused_element(),
+                recent=self.recent_elements,
+            )
+            element_lines = table.format_lines(selected, self.space)
+            kept = len(selected)
+        else:
+            element_lines, kept, dropped = None, 0, 0
         context = build_context(
             task=self.task,
             frame=frame,
@@ -571,14 +606,14 @@ class Brain:
             confirmed=self.confirmed,
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
-            notes=self.tasks.notes(a.id if a else None),
+            notes=notes,
             transcript=self.transcript,
             cursor_px=cursor_px,
             hints=self.hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space) if table else None,
-            elements_truncated=bool(table and table.truncated),
+            elements=element_lines,
+            elements_truncated=bool(table and (table.truncated or dropped > 0)),
             guide=self.cfg.guide,
             background=self.cfg.background,
         )
@@ -603,7 +638,8 @@ class Brain:
                 f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
             )
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
-                  elements=len(table) if table else 0, fast_path=fast_text is not None)
+                  elements=len(table) if table else 0, elements_kept=kept, elements_dropped=dropped,
+                  fast_path=fast_text is not None)
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()
