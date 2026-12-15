@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, FoundApp, Frame, Input};
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -54,6 +54,9 @@ impl Capture for FakeCapture {
     }
     fn windows(&self) -> Vec<WindowInfo> {
         self.windows.clone()
+    }
+    fn find_app(&self, name: &str) -> Option<FoundApp> {
+        self.owner.map(|binding| FoundApp { binding, display: self.display.id, name: name.to_string() })
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;

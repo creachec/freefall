@@ -4,6 +4,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("windows") => std::process::exit(freefall_windows::diag::windows()),
         Some("elements") => std::process::exit(freefall_windows::diag::elements(&args[1..])),
+        Some("snap") => std::process::exit(freefall_windows::diag::snap(&args[1..])),
         _ => {}
     }
     std::process::exit(freefall_client_core::runner::main(

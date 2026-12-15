@@ -83,8 +83,11 @@ Windows, in order:
 1. Done: process identity (OpenProcess plus GetProcessTimes) and the
    top-level window list (visible, not cloaked; Store apps attributed to
    their own process), `proc.rs` and `wnd.rs`.
-2. Capture with Windows.Graphics.Capture: a monitor for full screen, one item
-   per target window for Private mode, D3D11 readback, JPEG.
+2. Done: capture with Windows.Graphics.Capture: a monitor item for full
+   screen, one item per window of the target for Private mode (drawn on black
+   at their screen positions, so a window of another app lying on top is never
+   in a frame), Direct3D 11 readback, JPEG through the Windows Imaging
+   Component (`capture.rs`, `capture_win.rs`).
 3. Done: accessibility with UI Automation on the target's windows, one cache
    request, then `uia::to_ax` (`uia_win.rs`).
 4. Done: act without the pointer: Invoke, Toggle, SelectionItem,

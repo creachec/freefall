@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::backend::Backends;
+use crate::backend::{Backends, Capture};
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
@@ -90,12 +90,22 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     }
 }
 
+/// `--private NAME`: bind to the one app instance it names. When no such app
+/// has a window on screen this is an error; the whole screen is never captured
+/// in its place.
+pub fn private_scope(name: &str, capture: &dyn Capture) -> Result<CaptureScope, String> {
+    let app = capture
+        .find_app(name)
+        .ok_or_else(|| format!("no app named {name:?} has a window on screen; nothing is captured instead"))?;
+    Ok(CaptureScope::Private { display: app.display, binding: app.binding, name: app.name })
+}
+
 /// Connect, send one request, answer the brain until the task ends or time is up.
 pub fn run(client_name: &str, a: &Args, backends: Backends) -> Result<Vec<String>, String> {
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
-        cfg.scope = CaptureScope::Private { display: 1, binding: FAKE_TARGET, name: name.clone() };
+        cfg.scope = private_scope(name, backends.capture.as_ref())?; // before anything is sent
     }
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
@@ -145,5 +155,17 @@ mod tests {
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(), Some("FixtureApp"));
+    }
+
+    #[test]
+    fn private_binds_to_the_named_app_or_captures_nothing() {
+        let (found, _) = fakes::backends(Some(FAKE_TARGET));
+        assert_eq!(
+            private_scope("FixtureApp", found.capture.as_ref()),
+            Ok(CaptureScope::Private { display: 1, binding: FAKE_TARGET, name: "FixtureApp".into() })
+        );
+        // Not on screen: an error, never a fall back to the whole screen.
+        let (missing, _) = fakes::backends(None);
+        assert!(private_scope("FixtureApp", missing.capture.as_ref()).unwrap_err().contains("nothing is captured"));
     }
 }

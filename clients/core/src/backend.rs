@@ -16,13 +16,33 @@ pub struct Frame {
     pub owner: Option<TargetBinding>,
 }
 
+/// An app found for Private mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoundApp {
+    /// The one instance: pid plus start time.
+    pub binding: TargetBinding,
+    /// The display its frontmost window is on.
+    pub display: u32,
+    /// Its name as the brain is told it (`target_app`): the app's own, not
+    /// whatever was typed to find it.
+    pub name: String,
+}
+
 pub trait Capture {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
+    /// Private mode: the app instance a user names (an executable name or a
+    /// pid). None when no such app has a window on screen; nothing else is
+    /// captured instead.
+    fn find_app(&self, _name: &str) -> Option<FoundApp> {
+        None
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
+    /// In Private mode the frame holds pixels of `plan.target`'s windows only,
+    /// and `Frame.owner` names the process they were read from.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;

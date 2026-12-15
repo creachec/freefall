@@ -1,7 +1,8 @@
-//! `freefall-windows windows` and `freefall-windows elements <app>`: show on
-//! this terminal what process identity and UI Automation read, so the built
-//! backends can be checked on a real machine before capture and input exist.
-//! Nothing is sent anywhere and nothing is acted on.
+//! `freefall-windows windows`, `freefall-windows elements <app>` and
+//! `freefall-windows snap`: show on this terminal what process identity, UI
+//! Automation and capture read, so the built backends can be checked on a
+//! real machine. Nothing is sent anywhere and nothing is acted on; `snap`
+//! writes one frame to the file it is given.
 
 use crate::{proc, wnd};
 
@@ -107,5 +108,102 @@ pub fn elements(args: &[String]) -> i32 {
 #[cfg(not(windows))]
 pub fn elements(_args: &[String]) -> i32 {
     eprintln!("UI Automation is only available on Windows");
+    1
+}
+
+/// `snap --private <pid | exe name> --out FILE` or `snap --screen [--display
+/// N] --out FILE`: write the one frame a session would send, as a JPEG, to a
+/// local file. The steps are the session's: plan, grab, then the frame guard.
+#[cfg(windows)]
+pub fn snap(args: &[String]) -> i32 {
+    use freefall_client_core::backend::Capture;
+    use freefall_client_core::privacy::{CaptureScope, FrameGuard, plan_capture};
+
+    const USAGE: &str = "usage: freefall-windows snap (--private <pid | exe name> | --screen [--display N]) --out FILE";
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str);
+    let screen = args.iter().any(|a| a == "--screen");
+    let (Some(out), true) = (value("--out"), screen != value("--private").is_some()) else {
+        // The whole screen is never the silent default here: it is asked for by name.
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let mut capture = match crate::capture_win::WinCapture::new() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let scope = match value("--private") {
+        Some(name) => match capture.find_app(name) {
+            Some(app) => CaptureScope::Private { display: app.display, binding: app.binding, name: app.name },
+            None => {
+                eprintln!("no app named {name:?} has a window on screen; nothing is captured instead");
+                return 1;
+            }
+        },
+        None => match value("--display").map_or(Ok(1), str::parse::<u32>) {
+            Ok(display) => CaptureScope::FullScreen { display },
+            Err(_) => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        },
+    };
+    let display = scope.display();
+    let Some(bounds) = capture.display_bounds(display) else {
+        eprintln!("unknown display {display}");
+        return 1;
+    };
+    let t0 = std::time::Instant::now();
+    let windows = capture.windows();
+    let plan = match plan_capture(&scope, bounds, &windows) {
+        Ok(p) => p,
+        Err(why) => {
+            eprintln!("no frame: {why:?}");
+            return 1;
+        }
+    };
+    let frame = match capture.grab(display, &plan) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let first_ms = t0.elapsed().as_millis();
+    let mut guard = FrameGuard::new(&scope);
+    if !guard.allow(frame.owner, &proc::WinProbe) {
+        eprintln!("no frame: {}", guard.tripped().unwrap_or("guard"));
+        return 1;
+    }
+    // A second frame, now that the captures are running: what a session pays per frame.
+    let t1 = std::time::Instant::now();
+    let again = plan_capture(&scope, bounds, &capture.windows()).ok().and_then(|p| capture.grab(display, &p).ok());
+    let next_ms = t1.elapsed().as_millis();
+    if let Err(e) = std::fs::write(out, &frame.jpeg) {
+        eprintln!("cannot write {out}: {e}");
+        return 1;
+    }
+    let what = match &scope {
+        CaptureScope::Private { binding, name, .. } => {
+            format!("private {name} pid {} start {}, windows: {}", binding.pid, binding.start_time, plan.windows.unwrap_or(0))
+        }
+        CaptureScope::FullScreen { .. } => "full screen".to_string(),
+    };
+    println!(
+        "{what}, display {display}, region {:?}, frame {}x{}, {} bytes, first frame {first_ms} ms, next {}",
+        plan.region,
+        frame.width,
+        frame.height,
+        frame.jpeg.len(),
+        if again.is_some() { format!("{next_ms} ms") } else { "failed".into() }
+    );
+    0
+}
+
+#[cfg(not(windows))]
+pub fn snap(_args: &[String]) -> i32 {
+    eprintln!("capture is only available on Windows");
     1
 }

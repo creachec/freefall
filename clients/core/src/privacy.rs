@@ -57,6 +57,11 @@ pub struct CapturePlan {
     pub keep: Option<Vec<[f64; 4]>>,
     /// Private mode: number of the target's windows in the frame.
     pub windows: Option<u32>,
+    /// Private mode: the app instance `keep` belongs to. A backend that
+    /// captures window by window takes this process's windows and no others;
+    /// rectangles alone cannot tell two apps apart (two maximized windows
+    /// have the same one).
+    pub target: Option<TargetBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +84,7 @@ fn intersect(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[WindowInfo]) -> Result<CapturePlan, Refusal> {
     let binding = match scope {
         CaptureScope::FullScreen { .. } => {
-            return Ok(CapturePlan { region: display_bounds, keep: None, windows: None });
+            return Ok(CapturePlan { region: display_bounds, keep: None, windows: None, target: None });
         }
         CaptureScope::Private { binding, .. } => *binding,
     };
@@ -101,7 +106,7 @@ pub fn plan_capture(scope: &CaptureScope, display_bounds: [f64; 4], windows: &[W
     let p = CROP_PADDING_PT;
     let region = intersect([x1 - p, y1 - p, x2 - x1 + 2.0 * p, y2 - y1 + 2.0 * p], display_bounds)
         .ok_or(Refusal::NoTargetWindow)?;
-    Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine) })
+    Ok(CapturePlan { region, windows: Some(mine.len() as u32), keep: Some(mine), target: Some(binding) })
 }
 
 /// Answers whether a pid is still the same process.
@@ -254,7 +259,7 @@ mod tests {
     #[test]
     fn full_screen_is_the_default_scope_and_captures_the_display() {
         let plan = plan_capture(&CaptureScope::FullScreen { display: 1 }, [0.0, 0.0, 1920.0, 1080.0], &[]).unwrap();
-        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None });
+        assert_eq!(plan, CapturePlan { region: [0.0, 0.0, 1920.0, 1080.0], keep: None, windows: None, target: None });
     }
 
     #[test]
@@ -270,6 +275,7 @@ mod tests {
         let plan = plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows).unwrap();
         assert_eq!(plan.region, [92.0, 92.0, 616.0, 316.0]);
         assert_eq!(plan.windows, Some(2));
+        assert_eq!(plan.target, Some(APP), "the backend is told whose windows these are");
         assert_eq!(plan.keep.unwrap().len(), 2);
         // Only other apps' windows, or the target minimized: nothing at all.
         assert_eq!(plan_capture(&private(), [0.0, 0.0, 1920.0, 1080.0], &windows[2..]), Err(Refusal::NoTargetWindow));
