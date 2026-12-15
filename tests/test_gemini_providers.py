@@ -716,3 +716,63 @@ def test_live_session_resumption_on_goaway_and_socket_drop():
     # Expired handles (> 2 hours) must not be reused.
     clock.advance(RESUMPTION_HANDLE_TTL_S + 1.0)
     assert provider.state.valid_handle(clock()) is None
+
+
+def test_computer_use_thinking_defaults_and_400_retry():
+    assert GeminiComputerUseProvider(model="gemini-4-neon", api_key="k").thinking_level == "low"
+    assert GeminiComputerUseProvider(model="gemini-3.5-flash-lite", api_key="k").thinking_level == "minimal"
+    assert GeminiComputerUseProvider(model="gemini-4-neon", api_key="k", thinking_level=None).thinking_level is None
+
+    seen_thinking: list[object] = []
+
+    class SSEStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            ev = {"candidates": [{"content": {"parts": [{"functionCall": {"name": "click", "args": {"x": 500, "y": 500}}}]}}]}
+            yield f"data: {json.dumps(ev)}\n\n".encode("utf-8")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_thinking.append(body["generationConfig"].get("thinkingConfig"))
+        if len(seen_thinking) == 1:
+            return httpx.Response(400, json={"error": {"message": "Request contains an invalid argument."}})
+        return httpx.Response(200, stream=SSEStream())
+
+    async def _run():
+        p = GeminiComputerUseProvider(model="gemini-4-neon", api_key="k")
+        return [c async for c in p.stream([Message("user", "click")], images=[FRAME_1280])], p
+
+    with mock_http(handle):
+        chunks, p = asyncio.run(_run())
+
+    assert chunks == ["click 640 400\n"]
+    assert seen_thinking == [{"thinkingLevel": "low"}, None]
+    assert p.thinking_level is None
+
+
+def test_live_setup_non_blocking_tools_for_deeper_thinking():
+    tools = [ToolSpec("act", "Execute an action")]
+    msg_low = build_setup_message("gemini-4-live", LiveSessionConfig(thinking_level="LOW"), tools=tools)
+    assert msg_low["setup"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+    assert msg_low["setup"]["tools"][0]["functionDeclarations"][0]["behavior"] == "NON_BLOCKING"
+
+    msg_min = build_setup_message("gemini-4-live", LiveSessionConfig(thinking_level="MINIMAL"), tools=tools)
+    assert "behavior" not in msg_min["setup"]["tools"][0]["functionDeclarations"][0]
+
+
+def test_live_ws_closed_includes_redacted_reason():
+    ws = AsyncMock()
+    ws.recv.side_effect = ConnectionClosedOK(Close(1007, "Invalid key AIzaSySecretValue12345678901234567890"), None)
+
+    async def _run():
+        provider = GeminiLiveProvider(api_key="AIzaSySecretValue12345678901234567890")
+        with patch("freefall.providers.gemini_live.connect") as mock_connect:
+            mock_connect.return_value.__aenter__.return_value = ws
+            with pytest.raises(ProviderError) as exc_info:
+                async with provider.open_session():
+                    pass
+        return str(exc_info.value)
+
+    msg = asyncio.run(_run())
+    assert "code=1007" in msg
+    assert "Invalid key" in msg
+    assert "AIzaSySecretValue" not in msg

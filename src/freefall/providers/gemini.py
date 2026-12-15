@@ -11,14 +11,25 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 def default_thinking(model: str) -> dict | None:
     """Lowest-latency thinking setting for a control loop.
 
-    Gemini 2.x Flash takes `thinkingBudget: 0`; Gemini 3+ rejects budgets on
-    some models and uses `thinkingLevel` instead. Pro models keep defaults.
+    Gemini 2.x Flash takes `thinkingBudget: 0`; Gemini 3.x Flash (except 3.8)
+    uses `thinkingLevel: minimal`; Gemini 4 models and `gemini-3.8-flash`
+    reject `minimal` and support `low` as their lowest level. Gemini 2/3 Pro
+    models keep defaults.
     """
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", model)
+    major = int(m.group(1)) if m else 2
+    minor = int(m.group(2)) if m and m.group(2) is not None else 0
+    if major >= 4:
+        if any(tag in model for tag in ("live", "image", "tts", "embedding", "decision")):
+            return None
+        return {"thinkingLevel": "low"}
     if "flash" not in model:
         return None
-    m = re.search(r"gemini-(\d+)", model)
-    major = int(m.group(1)) if m else 2
-    return {"thinkingBudget": 0} if major < 3 else {"thinkingLevel": "minimal"}
+    if major < 3:
+        return {"thinkingBudget": 0}
+    if major == 3 and minor >= 8:
+        return {"thinkingLevel": "low"}
+    return {"thinkingLevel": "minimal"}
 
 
 def build_payload(messages: list[Message], images: Sequence[Frame], max_tokens: int, thinking: dict | None) -> dict:

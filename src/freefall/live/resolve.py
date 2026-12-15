@@ -163,7 +163,7 @@ class ProviderGrounder:
         msgs = [Message("system", "You are a GUI grounding model. Output one command line only."), Message("user", prompt)]
         text = ""
         self.calls += 1
-        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=60):
+        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=200):
             text += chunk
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from typing import Any, AsyncIterator
 
 import httpx
@@ -14,11 +15,9 @@ from .base import ProviderError, StreamTiming
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 USER_AGENT = "freefall/0.1"
 
-# base URL -> (event loop, pooled client). An httpx.AsyncClient belongs to
-# the loop that first used it (its pool holds loop-owned sockets and locks),
-# so a client from a finished loop must never be handed to the next one: the
-# CLI runs several asyncio.run() blocks in one process.
-_clients: dict[str, tuple[asyncio.AbstractEventLoop, httpx.AsyncClient]] = {}
+# Each loop owns its client pool. The registry may be shared by several threads.
+_clients: dict[asyncio.AbstractEventLoop, dict[str, httpx.AsyncClient]] = {}
+_clients_lock = threading.Lock()
 
 
 def _origin(url: str) -> str:
@@ -30,26 +29,33 @@ def _origin(url: str) -> str:
 def client(base_url: str = "") -> httpx.AsyncClient:
     """One pooled client per base URL and event loop so TLS sessions are reused."""
     loop = asyncio.get_running_loop()
-    entry = _clients.get(base_url)
-    if entry is None or entry[0] is not loop or entry[1].is_closed:
+    with _clients_lock:
+        pool = _clients.get(loop)
+        if pool is None:
+            # Drop stale pools from callers that exited without closing them.
+            for closed_loop in [owner for owner in _clients if owner.is_closed()]:
+                del _clients[closed_loop]
+            pool = _clients[loop] = {}
+
+    c = pool.get(base_url)
+    if c is None or c.is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),
         )
-        _clients[base_url] = (loop, c)
-    else:
-        c = entry[1]
+        pool[base_url] = c
     return c
 
 
 async def aclose_all() -> None:
-    """Close this loop's pooled clients. Clients from another loop cannot be
-    closed safely from here; they are dropped and reclaimed by the GC."""
+    """Close the pooled clients owned by the running event loop."""
     loop = asyncio.get_running_loop()
-    for key in [k for k, (owner, _) in _clients.items() if owner is loop]:
-        await _clients.pop(key)[1].aclose()
+    with _clients_lock:
+        pool = _clients.pop(loop, {})
+    for c in pool.values():
+        await c.aclose()
 
 
 def _safe_error_text(body: bytes, limit: int = 400) -> str:

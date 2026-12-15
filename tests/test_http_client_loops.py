@@ -1,9 +1,8 @@
 """The pooled httpx client must not cross event loops.
 
-`_http.client()` pools one AsyncClient per base URL for the whole process.
-The CLI runs several `asyncio.run()` blocks (doctor --ping, bench --provider),
-so a client created in one loop used to be handed to the next loop, where
-httpx fails with "Event loop is closed" before sending anything.
+`_http.client()` pools one AsyncClient per base URL within each event loop.
+The CLI can use several `asyncio.run()` blocks in one process, and other
+callers may keep more than one event loop alive at a time.
 """
 import asyncio
 import threading
@@ -40,6 +39,30 @@ def test_only_loopback_clients_ignore_environment():
             await aclose_all()
 
     asyncio.run(check())
+
+
+def test_overlapping_loops_reuse_and_close_only_their_own_clients():
+    async def get_client():
+        return client("https://example.invalid/v1")
+
+    with asyncio.Runner() as first, asyncio.Runner() as second:
+        first_client = first.run(get_client())
+        second_client = second.run(get_client())
+        try:
+            assert first_client is not second_client
+            assert first.run(get_client()) is first_client
+            assert second.run(get_client()) is second_client
+
+            first.run(aclose_all())
+            assert first_client.is_closed
+            assert not second_client.is_closed
+            assert second.run(get_client()) is second_client
+
+            second.run(aclose_all())
+            assert second_client.is_closed
+        finally:
+            first.run(aclose_all())
+            second.run(aclose_all())
 
 
 def test_loopback_skips_proxy_but_remote_still_uses_it(monkeypatch):

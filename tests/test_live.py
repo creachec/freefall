@@ -477,3 +477,68 @@ def test_make_backend_specs():
         assert "unknown live provider" in str(exc)
     else:
         raise AssertionError
+
+
+def test_gemini_events_respects_interaction_status_and_tool_cancel():
+    b = GeminiLiveBackend(api_key="k")
+    b.session = StubGeminiSession([
+        {"serverContent": {"outputTranscription": {"text": "Thinking..."}, "turnComplete": True, "interactionStatus": "IN_PROGRESS"}},
+        {"toolCallCancellation": {"ids": ["c99"]}},
+        {"serverContent": {"outputTranscription": {"text": "Done."}, "turnComplete": True, "interactionStatus": "IDLE"}},
+    ])
+
+    async def run():
+        return [e async for e in b.events()]
+
+    events = asyncio.run(run())
+    kinds = [(e.kind, e.text, e.args) for e in events]
+    assert kinds == [
+        ("transcript_out", "Thinking...", {}),
+        ("tool_cancel", "", {"ids": ["c99"]}),
+        ("transcript_out", "Done.", {}),
+        ("turn_complete", "", {}),
+        ("error", "closed", {}),
+        ("closed", "", {}),
+    ]
+
+
+def test_gemini_backend_resamples_audio_to_16khz():
+    b = GeminiLiveBackend(api_key="k")
+    b.session = AsyncMock()
+    pcm_24k = tone(0.1, rate=24000)
+    asyncio.run(b.send_audio(pcm_24k, 24000))
+    sent_pcm = b.session.send_audio.await_args.args[0]
+    sent_rate = b.session.send_audio.await_args.kwargs["sample_rate"]
+    assert sent_rate == 16000
+    assert abs(len(sent_pcm) // 2 - 1600) <= 1
+
+
+def test_live_agent_cancels_inflight_tool_on_tool_cancel():
+    from freefall.live.agent import LiveAgent
+
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_act(lines=()):
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent: LiveAgent = s.live
+        agent.tool_act = slow_act  # type: ignore[method-assign]
+        agent.backend.send_tool_result = AsyncMock()  # type: ignore[method-assign]
+        await agent._on_event(LiveEvent("tool_call", call_id="c1", name="act", args={"lines": ["wait 100"]}))
+        await asyncio.wait_for(started.wait(), 1)
+        await agent._on_event(LiveEvent("tool_cancel", args={"ids": ["c1"]}))
+        await asyncio.wait_for(cancelled.wait(), 1)
+        await asyncio.sleep(0)
+        assert agent.backend.send_tool_result.await_count == 0
+        await s.live_stop()
+
+    asyncio.run(run())

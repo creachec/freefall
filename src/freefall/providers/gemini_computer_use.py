@@ -18,6 +18,7 @@ from ..act.keys import command_key, normalize_key
 from ..commands import MAX_TYPE_CHARS, MAX_WAIT_MS
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .gemini import default_thinking
 
 DEFAULT_MODEL = "gemini-4-neon"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -420,7 +421,7 @@ class GeminiComputerUseProvider:
         default_height: int = 800,
         excluded_predefined_functions: Sequence[str] = (),
         enable_prompt_injection_detection: bool | None = None,
-        thinking_level: str | None = None,
+        thinking_level: str | None = "auto",
         require_confirmation_blocks: bool = True,
     ) -> None:
         self.model = (model or DEFAULT_MODEL).removeprefix("models/")
@@ -432,7 +433,11 @@ class GeminiComputerUseProvider:
         self.default_height = default_height
         self.excluded_predefined_functions = tuple(excluded_predefined_functions)
         self.enable_prompt_injection_detection = enable_prompt_injection_detection
-        self.thinking_level = thinking_level
+        if thinking_level == "auto":
+            default = default_thinking(self.model)
+            self.thinking_level: str | None = default.get("thinkingLevel") if default else None
+        else:
+            self.thinking_level = thinking_level
         self.require_confirmation_blocks = require_confirmation_blocks
         self.timing = StreamTiming()
 
@@ -447,81 +452,95 @@ class GeminiComputerUseProvider:
         if not self._key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
 
-        self.timing = StreamTiming()
         width = images[-1].width if images else self.default_width
         height = images[-1].height if images else self.default_height
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
         headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
-        payload = build_payload(
-            messages,
-            images,
-            tools=tools,
-            max_tokens=max_tokens,
-            environment=self.environment,
-            excluded_predefined_functions=self.excluded_predefined_functions,
-            enable_prompt_injection_detection=self.enable_prompt_injection_detection,
-            thinking_level=self.thinking_level,
-        )
 
-        text_buffer: list[str] = []
+        while True:
+            self.timing = StreamTiming()
+            payload = build_payload(
+                messages,
+                images,
+                tools=tools,
+                max_tokens=max_tokens,
+                environment=self.environment,
+                excluded_predefined_functions=self.excluded_predefined_functions,
+                enable_prompt_injection_detection=self.enable_prompt_injection_detection,
+                thinking_level=self.thinking_level,
+            )
 
-        def flush_text_buffer() -> str | None:
-            if not text_buffer:
-                return None
-            combined = "".join(text_buffer).strip()
-            text_buffer.clear()
-            if not combined:
-                return None
-            return format_say(combined) + "\n"
+            text_buffer: list[str] = []
+            yielded = False
 
-        async for event in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
-            if "error" in event:
-                status = event["error"].get("status") or event["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Computer Use error: {status}")
+            def flush_text_buffer() -> str | None:
+                if not text_buffer:
+                    return None
+                combined = "".join(text_buffer).strip()
+                text_buffer.clear()
+                if not combined:
+                    return None
+                return format_say(combined) + "\n"
 
-            usage = event.get("usageMetadata")
-            if isinstance(usage, Mapping):
-                if usage.get("promptTokenCount") is not None:
-                    self.timing.input_tokens = usage.get("promptTokenCount")
-                if usage.get("candidatesTokenCount") is not None:
-                    self.timing.output_tokens = usage.get("candidatesTokenCount")
+            try:
+                async for event in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
+                    if "error" in event:
+                        status = event["error"].get("status") or event["error"].get("code") or "unknown"
+                        raise ProviderError(f"Gemini Computer Use error: {status}")
 
-            for cand in event.get("candidates", ()):
-                parts = cand.get("content", {}).get("parts", ())
-                for part in parts:
-                    if part.get("thought"):
-                        continue
-                    fc = part.get("functionCall") or part.get("function_call")
-                    if isinstance(fc, Mapping):
-                        pending = flush_text_buffer()
-                        if pending is not None:
-                            self.timing.mark_token()
-                            yield pending
-                        lines = action_to_lines(
-                            str(fc.get("name", "")),
-                            fc.get("args"),
-                            width=width,
-                            height=height,
-                            require_confirmation_blocks=self.require_confirmation_blocks,
-                        )
-                        for line in lines:
-                            self.timing.mark_token()
-                            yield line + "\n"
-                        continue
-                    text = part.get("text")
-                    if isinstance(text, str) and text:
-                        text_buffer.append(text)
-                        if "\n" in text:
-                            pending = flush_text_buffer()
-                            if pending is not None:
-                                self.timing.mark_token()
-                                yield pending
+                    usage = event.get("usageMetadata")
+                    if isinstance(usage, Mapping):
+                        if usage.get("promptTokenCount") is not None:
+                            self.timing.input_tokens = usage.get("promptTokenCount")
+                        if usage.get("candidatesTokenCount") is not None:
+                            self.timing.output_tokens = usage.get("candidatesTokenCount")
 
-        pending = flush_text_buffer()
-        if pending is not None:
-            self.timing.mark_token()
-            yield pending
-        self.timing.mark_done()
+                    for cand in event.get("candidates", ()):
+                        parts = cand.get("content", {}).get("parts", ())
+                        for part in parts:
+                            if part.get("thought"):
+                                continue
+                            fc = part.get("functionCall") or part.get("function_call")
+                            if isinstance(fc, Mapping):
+                                pending = flush_text_buffer()
+                                if pending is not None:
+                                    self.timing.mark_token()
+                                    yielded = True
+                                    yield pending
+                                lines = action_to_lines(
+                                    str(fc.get("name", "")),
+                                    fc.get("args"),
+                                    width=width,
+                                    height=height,
+                                    require_confirmation_blocks=self.require_confirmation_blocks,
+                                )
+                                for line in lines:
+                                    self.timing.mark_token()
+                                    yielded = True
+                                    yield line + "\n"
+                                continue
+                            text = part.get("text")
+                            if isinstance(text, str) and text:
+                                text_buffer.append(text)
+                                if "\n" in text:
+                                    pending = flush_text_buffer()
+                                    if pending is not None:
+                                        self.timing.mark_token()
+                                        yielded = True
+                                        yield pending
+            except ProviderError as exc:
+                # Some models reject a thinkingLevel with HTTP 400; drop it once and retry.
+                if self.thinking_level and not yielded and "HTTP 400" in str(exc):
+                    self.thinking_level = None
+                    continue
+                raise
+
+            pending = flush_text_buffer()
+            if pending is not None:
+                self.timing.mark_token()
+                yield pending
+            self.timing.mark_done()
+            return
 
 
 def create(model: str, config: Any) -> GeminiComputerUseProvider:

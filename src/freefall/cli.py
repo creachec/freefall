@@ -550,7 +550,6 @@ async def _run_async(args, cfg: Config) -> int:
             out("input tap on: Esc twice within 1 s stops everything" + ("; your input pauses the agent" if live else ""))
 
     task_text = args.text
-    voice_task = None
     try:
         if args.voice or args.voice_file:
             try:
@@ -558,10 +557,12 @@ async def _run_async(args, cfg: Config) -> int:
             except Exception as exc:
                 out(f"voice input unavailable: {exc}")
                 return 2
+            if killswitch.stopped:
+                out(f"stopped: {killswitch.reason}")
+                return 1
             if task_text is None:
                 out("no utterance addressed to the agent; nothing to do")
                 return 1
-            voice_task = brain._voice_task  # type: ignore[attr-defined]
         if not task_text:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
@@ -575,8 +576,12 @@ async def _run_async(args, cfg: Config) -> int:
         capturer.stop()
         if monitor:
             monitor.stop()
-        if voice_task:
+        voice_task = getattr(brain, "_voice_task", None)
+        if voice_task is not None:
             voice_task.cancel()
+            await asyncio.gather(voice_task, return_exceptions=True)
+        tele.close()
+        tasks.close()
         await aclose_all()
 
     if result.status == "unverified":
@@ -593,8 +598,6 @@ async def _run_async(args, cfg: Config) -> int:
     print(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
           f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
     print(f"log: {tele.path}")
-    tele.close()
-    tasks.close()
     ok = {"done", "asked", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
     return 0 if result.status in ok else 1
 
@@ -606,14 +609,19 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     stt = make_stt(cfg.stt, cfg)
     first: asyncio.Future = asyncio.get_running_loop().create_future()
+    switch = getattr(brain, "killswitch", None)
 
     def on_intent(text: str) -> None:
+        if switch is not None and switch.stopped:
+            return
         out(f"voice intent: {text!r}")
         brain.task_from_partial = True
         if not first.done():
             first.set_result(text)
 
     def on_final(text: str) -> None:
+        if switch is not None and switch.stopped:
+            return
         out(f"voice final: {text!r}")
         brain.add_utterance(text)
 
@@ -639,12 +647,22 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
     worker = asyncio.create_task(run_pipe())
     brain._voice_task = worker  # type: ignore[attr-defined]
+    request = None
     try:
-        return await first
-    except asyncio.CancelledError:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
-        raise
+        # An idle microphone or stalled recognizer may never produce a chunk.
+        # Wake immediately for speech, and check the thread-safe stop flag
+        # during silence without timing out or cancelling the first result.
+        while switch is not None and not first.done():
+            if switch.stopped:
+                return None
+            await asyncio.wait({first}, timeout=0.05)
+        request = await first
+        return request
+    finally:
+        # The caller owns a running source only after receiving a request.
+        if request is None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
 
 
 def cmd_run(args) -> int:

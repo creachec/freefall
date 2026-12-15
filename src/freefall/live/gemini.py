@@ -18,7 +18,7 @@ from ..providers.gemini_live import (
     ProviderError,
 )
 from ..types import Frame, ToolSpec
-from .base import LiveEvent, Usage
+from .base import LiveEvent, Usage, resample_pcm16
 
 
 def usage_from(meta: dict[str, Any]) -> Usage:
@@ -103,7 +103,8 @@ class GeminiLiveBackend:
         return s._clock() - s.last_send_at
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
-        await self.session.send_audio(pcm, sample_rate=rate)
+        chunk = resample_pcm16(pcm, rate, self.audio_rate)
+        await self.session.send_audio(chunk, sample_rate=self.audio_rate)
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         ok = await self.session.send_frame(frame, wait=False)
@@ -136,6 +137,11 @@ class GeminiLiveBackend:
                     yield LiveEvent(
                         "tool_call", call_id=str(fc.get("id", "")), name=fc.get("name", ""), args=fc.get("args") or {}
                     )
+            cancel = msg.get("toolCallCancellation") or msg.get("tool_call_cancellation")
+            if isinstance(cancel, dict):
+                ids = [str(i) for i in (cancel.get("ids") or [])]
+                if ids:
+                    yield LiveEvent("tool_cancel", args={"ids": ids})
             va = msg.get("voiceActivity")
             if isinstance(va, dict):
                 yield LiveEvent("activity", active=va.get("type") == "ACTIVITY_START")
@@ -159,7 +165,7 @@ class GeminiLiveBackend:
                 out = sc.get("outputTranscription")
                 if isinstance(out, dict) and out.get("text"):
                     yield LiveEvent("transcript_out", text=out["text"])
-                if sc.get("turnComplete"):
+                if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
                     yield LiveEvent("turn_complete")
             meta = msg.get("usageMetadata")
             if isinstance(meta, dict):

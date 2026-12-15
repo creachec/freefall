@@ -40,14 +40,14 @@ class NoModel:
         raise RuntimeError("instant commands never call a model")
 
 
-def _point(value):
-    """A client-sent {x, y} in global points, or None."""
+def _point(value) -> tuple[float, float] | None:
+    """Snapshot a client-sent {x, y} in global points for one request."""
     if not isinstance(value, dict):
         return None
     x, y = value.get("x"), value.get("y")
     if type(x) not in (int, float) or type(y) not in (int, float) or not (math.isfinite(x) and math.isfinite(y)):
         return None
-    return {"x": float(x), "y": float(y)}
+    return float(x), float(y)
 
 
 class Session:
@@ -98,7 +98,6 @@ class Session:
         self.guard_stopped = False
         self.displays = {}  # display id -> session.create display info (origin, size in points)
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
-        self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry
@@ -260,11 +259,11 @@ class Session:
     def guard_tripped(self):
         return self.frame_guard is not None and bool(self.frame_guard.tripped)
 
-    async def listen(self, pcm):
+    async def listen(self, pcm, *, pointer=None):
         try:
             text = await make_stt(self.cfg.stt, self.cfg).transcribe(pcm, 24000)
             if text.strip() and not self.guard_tripped():
-                await self.start(text)
+                await self.start(text, pointer=pointer)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
             await self.emit(
@@ -303,12 +302,12 @@ class Session:
                     raise ValueError("missing audio or busy")
                 # Where a spoken "click" lands: the pointer when the talk keys
                 # were released (instant commands).
-                self.request_pointer = _point(d.get("pointer"))
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio)))
+                self.transcription = asyncio.create_task(
+                    self.listen(bytes(self.audio), pointer=_point(d.get("pointer")))
+                )
                 self.audio.clear()
             case "input.text.append":
-                self.request_pointer = _point(d.get("pointer"))
-                await self.start(d["text"])
+                await self.start(d["text"], pointer=_point(d.get("pointer")))
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):
@@ -444,7 +443,7 @@ class Session:
         if self.stopping or self.job and not self.job.done():
             raise ValueError("busy, stop the active task first")
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, *, pointer=None):
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
@@ -455,7 +454,7 @@ class Session:
         if key is None and provider is None:
             intent = instant.match(text, last_scroll=self.last_scroll, now=self.clock.now())
             if intent is not None:
-                return self.start_instant(text, intent, mode, decider)
+                return self.start_instant(text, intent, mode, decider, pointer=pointer)
         # A scripted planner (fake:demo and friends) replays fixed clicks and
         # keys without looking at the screen: never let them reach a real app.
         if scripted(provider or self.cfg.provider) and not self.scripted_ok(mode or self.mode):
@@ -524,7 +523,7 @@ class Session:
         "guide_mode": "Guide mode never acts; switch to Background or Drive to run it",
     }
 
-    def start_instant(self, text, intent, mode=None, decider=None):
+    def start_instant(self, text, intent, mode=None, decider=None, *, pointer=None):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""
         self.mode = mode or self.mode
         t = self.tasks.add(text, activate=True)
@@ -532,17 +531,10 @@ class Session:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode, instant=intent.kind)
         self.stopped.discard(t.id)
         self.current = t.id
-        self.job = asyncio.create_task(self.run_instant(t, intent, decider))
+        self.job = asyncio.create_task(self.run_instant(t, intent, decider, pointer=pointer))
         return self.describe(t)
 
-    def pointer_px(self, frame):
-        """The pointer sent with this request (push to talk), in `frame`
-        pixels, or None: typed text carries none, so its scrolls land at the
-        frame centre and a typed "click" asks the user to point and say it."""
-        p = self.request_pointer
-        return instant.pointer_in_frame(p["x"], p["y"], frame, self.displays) if p else None
-
-    async def run_instant(self, t, intent, decider=None):
+    async def run_instant(self, t, intent, decider=None, *, pointer=None):
         """The matched lines go through the same safety gate, mode checks and
         client acknowledgements as a model's lines; no model is called."""
         try:
@@ -551,7 +543,10 @@ class Session:
                 frame = self.ring.newest() or await self.ring.wait_first()
                 if frame is None:
                     raise instant.InstantError("No screen frame yet: Freefall needs Screen Recording to act.")
-                lines = instant.plan(intent, frame.width, frame.height, self.pointer_px(frame))
+                # Only this request's pointer applies, even if another arrived
+                # while we waited for transcription or a fresh frame.
+                point = instant.pointer_in_frame(*pointer, frame, self.displays) if pointer else None
+                lines = instant.plan(intent, frame.width, frame.height, point)
                 b = self.brain(decider=decider, model=NoModel())
                 await self.publish_tasks()
                 await b.raw(lines)
@@ -743,7 +738,8 @@ class Session:
                 await self.stop()
                 return dict(stopped=True)
             case "run_task":
-                return await self.start(**args)
+                # Control-channel requests have no pointer at talk-key release.
+                return await self.start(pointer=None, **args)
             case "act":
                 self.idle()
                 self.validate_mode(self.mode)
