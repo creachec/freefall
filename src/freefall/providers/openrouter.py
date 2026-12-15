@@ -1,5 +1,6 @@
 """OpenRouter: one key, most models. Any model id OpenRouter lists works,
 e.g. openrouter:google/gemini-3.1-flash-lite or openrouter:qwen/qwen2.5-vl-72b-instruct."""
+
 from __future__ import annotations
 
 from typing import Sequence

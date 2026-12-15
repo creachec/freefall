@@ -1,4 +1,5 @@
 """Task store (SQLite): active / queued / done tasks, notes and history."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -91,7 +92,9 @@ class TaskStore:
         return self._row(r) if r else None
 
     def active(self) -> Task | None:
-        r = self.db.execute("SELECT id, title, status FROM tasks WHERE status='active' ORDER BY updated DESC").fetchone()
+        r = self.db.execute(
+            "SELECT id, title, status FROM tasks WHERE status='active' ORDER BY updated DESC"
+        ).fetchone()
         return self._row(r) if r else None
 
     def list(self, status: str | None = None) -> list[Task]:

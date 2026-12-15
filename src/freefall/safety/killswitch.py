@@ -1,4 +1,5 @@
 """Kill switch: Esc twice within 1 s stops everything. Pure logic + flag."""
+
 from __future__ import annotations
 
 import threading

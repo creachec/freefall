@@ -37,7 +37,7 @@ def make(script, decider=None, delay=0.0, **cfg):
 
 
 def test_commands_dispatch_while_model_is_still_streaming():
-    script = "click 10 10\n" + "x" * 200 + "\ndone \"ok\"\n"
+    script = "click 10 10\n" + "x" * 200 + '\ndone "ok"\n'
     brain, provider, backend, _ = make(script, delay=0.005)
     result = asyncio.run(brain.run("test"))
     assert result.status == "done"
@@ -196,7 +196,7 @@ def test_early_step_done_is_off_in_dry_run_and_when_disabled():
 
 
 def test_small_changes_never_trigger_needs_replan():
-    brain, *_ = make(["done \"x\"\n"])
+    brain, *_ = make(['done "x"\n'])
     f = Frame(b"", 1000, 500, 0.0)
     f.meta["changed_rect"] = []
     assert brain._small_change(f)
@@ -209,7 +209,7 @@ def test_small_changes_never_trigger_needs_replan():
 
 
 def test_a_new_window_is_never_a_small_change():
-    brain, *_ = make(["done \"x\"\n"])
+    brain, *_ = make(['done "x"\n'])
     base = Frame(b"", 1000, 500, 0.0)
     base.meta["windows"] = 1
     f = Frame(b"", 1000, 500, 1.0)
@@ -240,8 +240,10 @@ def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
             return await super().decide(questions, **kwargs)
 
     brain, provider, backend, _ = make(
-        'click 10 10\ndone "selected"\n', decider=TimeoutDecider({"risk": 0}),
-        dry_run=False, app_response_timeout_s=0.01,
+        'click 10 10\ndone "selected"\n',
+        decider=TimeoutDecider({"risk": 0}),
+        dry_run=False,
+        app_response_timeout_s=0.01,
     )
     result = asyncio.run(brain.run("select the row"))
     assert result.status == "unverified" and result.verified_p is None
@@ -284,16 +286,34 @@ def test_a_question_to_the_user_ends_the_run_instead_of_asking_again():
 def test_saying_while_acting_or_waiting_is_not_a_question():
     # Narration with an action, or with a wait for the page, keeps the run going.
     for turn in ('say "Opening Chrome"\npress cmd+space\n', 'say "Waiting for the page"\nwait 100\n'):
-        brain, provider, _, _ = make([turn, 'done "ok"\n'], dry_run=False, app_response_timeout_s=0.01,
-                                     early_done_threshold=None)
+        brain, provider, _, _ = make(
+            [turn, 'done "ok"\n'], dry_run=False, app_response_timeout_s=0.01, early_done_threshold=None
+        )
         result = asyncio.run(brain.run("open chrome"))
         assert result.status == "done" and result.turns == 2, turn
 
 
+def test_saying_while_drawing_is_not_a_question():
+    # A say with a drawing shows the user something; the run keeps going.
+    brain, provider, _, _ = make(
+        ['circle 40 18 12\nsay "This is the button"\n', 'done "ok"\n'],
+        dry_run=False,
+        app_response_timeout_s=0.01,
+        early_done_threshold=None,
+    )
+    result = asyncio.run(brain.run("show me the button"))
+    assert result.status == "done" and result.turns == 2
+
+
 def test_a_question_after_some_work_still_hands_over():
     scripts = ["click 10 10\n", 'note "two results"\nsay "Which of the two results do you want?"\n']
-    brain, provider, _, _ = make(scripts, decider=FakeDecider({"risk": 0, "step_done": 0.1}), max_turns=6,
-                                 dry_run=False, app_response_timeout_s=0.01)
+    brain, provider, _, _ = make(
+        scripts,
+        decider=FakeDecider({"risk": 0, "step_done": 0.1}),
+        max_turns=6,
+        dry_run=False,
+        app_response_timeout_s=0.01,
+    )
     result = asyncio.run(brain.run("open the result"))
     assert result.status == "asked" and result.turns == 2 and len(provider.calls) == 2
 
@@ -363,3 +383,110 @@ def test_ax_fast_path_disabled_by_default():
     assert result.status == "done"
     assert len(provider.calls) == 1
     assert provider.calls[0]["images"] == 1
+
+
+def _live(script, decider=None, **cfg):
+    return make(
+        script,
+        decider=decider or FakeDecider({"risk": 0, "step_done": 0.1}),
+        dry_run=False,
+        app_response_timeout_s=0.01,
+        **{"max_turns": 6, **cfg},
+    )
+
+
+def _clicks(backend):
+    return sum(e.kind == "mouse_down" for e in backend.posted)
+
+
+def test_the_same_actions_three_turns_running_stop_the_run():
+    """#95: a click that does nothing used to be posted every turn until max_turns."""
+    brain, provider, backend, _ = _live("click 746 519\n")
+    result = asyncio.run(brain.run("open the video"))
+    assert result.status == "stuck" and result.turns == 3
+    assert len(provider.calls) == 3 and _clicks(backend) == 2  # the third copy never ran
+    assert "click 746 519" in result.error
+    # The model was told before its third turn.
+    assert "exactly the same actions as last turn: click 746 519" in provider.calls[2]["messages"][1].content
+
+
+def test_doing_something_different_after_the_warning_continues():
+    scripts = ["click 746 519\n", "click 746 519\n", "click 100 200\n", 'done "opened"\n']
+    brain, provider, backend, _ = _live(
+        scripts, decider=FakeDecider({"risk": 0, "step_done": 0.9}), early_done_threshold=None
+    )
+    result = asyncio.run(brain.run("open the video"))
+    assert result.status == "done" and result.turns == 4 and _clicks(backend) == 3
+
+
+def test_a_repeated_line_is_skipped_but_the_rest_of_the_turn_runs():
+    scripts = ["click 746 519\n", "click 746 519\n", 'click 746 519\ntype "cats"\n', 'done "searched"\n']
+    brain, provider, backend, _ = _live(
+        scripts, decider=FakeDecider({"risk": 0, "step_done": 0.9}), early_done_threshold=None
+    )
+    result = asyncio.run(brain.run("search cats"))
+    assert result.status == "done" and _clicks(backend) == 2
+    assert any(e.kind == "unicode" for e in backend.posted)
+    assert "click 746 519 (skipped: the same action already ran" in provider.calls[3]["messages"][1].content
+
+
+def _screen_moves_after_each_action(brain):
+    run = brain.executor.execute
+
+    async def execute(cmd, frame):
+        res = await run(cmd, frame)
+        # The screen moved: a new, changed frame arrives after each action. It
+        # reuses the last frame's time, as a coarse clock (Windows) can: the
+        # guard must not depend on timestamps to see the change.
+        brain.ring.push(
+            Frame(b"\xff\xd8moved" + bytes([brain.ring.seq]), 1280, 831, brain.ring.newest().t, display=DISPLAY)
+        )
+        return res
+
+    brain.executor.execute = execute
+
+
+def test_scrolling_that_moves_the_screen_is_not_stuck():
+    brain, provider, backend, _ = _live("scroll 640 400 0 500\n", max_turns=5)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("find the pricing table"))
+    assert result.status == "max_turns" and result.turns == 5
+
+
+def test_the_same_click_that_keeps_changing_the_screen_is_not_stuck():
+    """A wizard's Next button sits in the same place on every page: clicking it
+    again is progress as long as each click changes the screen."""
+    brain, provider, backend, _ = _live("click 900 700\n", max_turns=5)
+    _screen_moves_after_each_action(brain)
+    result = asyncio.run(brain.run("finish the setup wizard"))
+    assert result.status == "max_turns" and result.turns == 5 and _clicks(backend) == 5
+    assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls)
+
+
+def test_the_same_click_stops_once_the_screen_stops_changing():
+    """The wizard's last page: Next no longer changes anything, so the
+    following repeats count and the run ends as stuck."""
+    brain, provider, backend, _ = _live("click 900 700\n", max_turns=8)
+    run = brain.executor.execute
+    pages = iter(range(2))  # the first two clicks turn a page, later ones do nothing
+
+    async def execute(cmd, frame):
+        res = await run(cmd, frame)
+        if next(pages, None) is not None:
+            brain.ring.push(
+                Frame(b"\xff\xd8page" + bytes([brain.ring.seq]), 1280, 831, brain.ring.newest().t, display=DISPLAY)
+            )
+        return res
+
+    brain.executor.execute = execute
+    result = asyncio.run(brain.run("finish the setup wizard"))
+    # Clicks 1-2 turn pages, click 3 changes nothing (warned), the 4th copy is skipped.
+    assert result.status == "stuck" and result.turns == 4 and _clicks(backend) == 3
+    assert "exactly the same actions as last turn: click 900 700" in provider.calls[3]["messages"][1].content
+    assert not any("exactly the same actions" in c["messages"][1].content for c in provider.calls[:3])
+
+
+def test_scrolling_that_changes_nothing_is_stuck():
+    brain, provider, backend, _ = _live("scroll 640 400 0 500\n")
+    result = asyncio.run(brain.run("find the pricing table"))
+    assert result.status == "stuck" and result.turns == 3

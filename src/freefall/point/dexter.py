@@ -15,6 +15,7 @@ The cursor Dexter sees is virtual: the last point this lane commanded. In
 background mode the real pointer never moves, so a small arrow is drawn at the
 virtual point on each frame sent, like the cursor Dexter was trained to see.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -116,7 +117,9 @@ async def probe(url: str, key: str | None = None, timeout: float = 3.0, connect:
     except PointerError:
         raise
     except Exception as exc:
-        raise PointerError(f"{url} answered but not as a dexter-server ({type(exc).__name__}: {str(exc)[:120]})") from exc
+        raise PointerError(
+            f"{url} answered but not as a dexter-server ({type(exc).__name__}: {str(exc)[:120]})"
+        ) from exc
     finally:
         try:
             await ws.close()
@@ -169,10 +172,19 @@ class _Steps:
 class DexterPointer:
     name = "dexter"
 
-    def __init__(self, url: str, *, key: str | None = None, max_seconds: float = 20.0,
-                 guard: Callable[[bytes], None] | None = None, draw_cursor: bool = True,
-                 package_version: str = "freefall", connect: Callable | None = None,
-                 max_presses: int = 2, max_scrolls: int = 10):
+    def __init__(
+        self,
+        url: str,
+        *,
+        key: str | None = None,
+        max_seconds: float = 20.0,
+        guard: Callable[[bytes], None] | None = None,
+        draw_cursor: bool = True,
+        package_version: str = "freefall",
+        connect: Callable | None = None,
+        max_presses: int = 2,
+        max_scrolls: int = 10,
+    ):
         self.url = check_url(url)
         self.key = key
         self.max_seconds = max_seconds
@@ -209,8 +221,14 @@ class DexterPointer:
         from websockets.asyncio.client import connect
 
         headers = {"Authorization": f"Bearer {self.key}"} if self.key else None
-        return await connect(self.url, additional_headers=headers, compression=None, max_size=1 << 20,
-                             open_timeout=OPEN_TIMEOUT_S, proxy=None)
+        return await connect(
+            self.url,
+            additional_headers=headers,
+            compression=None,
+            max_size=1 << 20,
+            open_timeout=OPEN_TIMEOUT_S,
+            proxy=None,
+        )
 
     @staticmethod
     async def _expect(ws, kinds: set[str], timeout: float):
@@ -226,8 +244,15 @@ class DexterPointer:
                 raise PointerError(f"unexpected {kind} from dexter-server")
 
     # ------------------------------------------------------------ run
-    async def point(self, instruction: str, *, frames, dispatch: Callable[[str], Awaitable[bool]],
-                    should_stop: Callable[[], bool] = lambda: False, stop_after_press: bool = False) -> PointResult:
+    async def point(
+        self,
+        instruction: str,
+        *,
+        frames,
+        dispatch: Callable[[str], Awaitable[bool]],
+        should_stop: Callable[[], bool] = lambda: False,
+        stop_after_press: bool = False,
+    ) -> PointResult:
         """Run one instruction to done, impossible, timeout or a stop.
 
         stop_after_press: end with status "pressed" once the first click,
@@ -420,9 +445,13 @@ class DexterPointer:
                     seq = newest.seq
                 while steps.rows and steps.rows[0][0] <= fid:
                     _, row = steps.rows.popleft()
-                    state = [row[0], row[1], float(row[2] > cfg.button_threshold),
-                             float(row[3] > cfg.button_threshold),
-                             row[4] if abs(row[4]) >= cfg.scroll_threshold else 0.0]
+                    state = [
+                        row[0],
+                        row[1],
+                        float(row[2] > cfg.button_threshold),
+                        float(row[3] > cfg.button_threshold),
+                        row[4] if abs(row[4]) >= cfg.scroll_threshold else 0.0,
+                    ]
                 request = steps.due(fid)
                 if request:
                     steps.requested(fid)

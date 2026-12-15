@@ -1,4 +1,5 @@
 """A failed bench client start must not leak the log file or the child."""
+
 import asyncio
 import sys
 from pathlib import Path

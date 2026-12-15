@@ -3,6 +3,7 @@
 Every event carries OUR_TAG in dwExtraInfo so the low-level input hook can
 tell agent input from real user input, like kCGEventSourceUserData on macOS.
 """
+
 from __future__ import annotations
 
 import ctypes
@@ -120,17 +121,58 @@ for _ch in "0123456789":
     VK_NAMES[_ch] = ord(_ch)
 VK_NAMES.update(
     {
-        "=": 0xBB, "+": 0xBB, "-": 0xBD, "[": 0xDB, "]": 0xDD, "'": 0xDE, ";": 0xBA,
-        "\\": 0xDC, ",": 0xBC, "/": 0xBF, ".": 0xBE, "`": 0xC0,
-        "return": 0x0D, "tab": 0x09, "space": 0x20, "delete": 0x08, "escape": 0x1B,
-        "forwarddelete": 0x2E, "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
-        "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28, "help": 0x2F, "capslock": 0x14,
-        "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74, "f6": 0x75,
-        "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
-        "volumeup": 0xAF, "volumedown": 0xAE, "mute": 0xAD,
+        "=": 0xBB,
+        "+": 0xBB,
+        "-": 0xBD,
+        "[": 0xDB,
+        "]": 0xDD,
+        "'": 0xDE,
+        ";": 0xBA,
+        "\\": 0xDC,
+        ",": 0xBC,
+        "/": 0xBF,
+        ".": 0xBE,
+        "`": 0xC0,
+        "return": 0x0D,
+        "tab": 0x09,
+        "space": 0x20,
+        "delete": 0x08,
+        "escape": 0x1B,
+        "forwarddelete": 0x2E,
+        "home": 0x24,
+        "end": 0x23,
+        "pageup": 0x21,
+        "pagedown": 0x22,
+        "left": 0x25,
+        "up": 0x26,
+        "right": 0x27,
+        "down": 0x28,
+        "help": 0x2F,
+        "capslock": 0x14,
+        "f1": 0x70,
+        "f2": 0x71,
+        "f3": 0x72,
+        "f4": 0x73,
+        "f5": 0x74,
+        "f6": 0x75,
+        "f7": 0x76,
+        "f8": 0x77,
+        "f9": 0x78,
+        "f10": 0x79,
+        "f11": 0x7A,
+        "f12": 0x7B,
+        "volumeup": 0xAF,
+        "volumedown": 0xAE,
+        "mute": 0xAD,
         # Meta/Super is called cmd in the shared grammar; option is Alt.
-        "cmd": 0x5B, "shift": 0xA0, "option": 0xA4, "control": 0xA2,
-        "rightcmd": 0x5C, "rightshift": 0xA1, "rightoption": 0xA5, "rightcontrol": 0xA3,
+        "cmd": 0x5B,
+        "shift": 0xA0,
+        "option": 0xA4,
+        "control": 0xA2,
+        "rightcmd": 0x5C,
+        "rightshift": 0xA1,
+        "rightoption": 0xA5,
+        "rightcontrol": 0xA3,
     }
 )
 

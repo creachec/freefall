@@ -2,6 +2,7 @@
 
 Nothing here calls SendInput: tests stay offline and inject no real input.
 """
+
 from __future__ import annotations
 
 import ctypes
@@ -179,7 +180,7 @@ def test_unicode_types_utf16_code_units_without_layout(backend):
     from freefall.act.events import OSEvent
 
     b, sent = backend
-    b.post(OSEvent("unicode", text="a\U0001F600"))
+    b.post(OSEvent("unicode", text="a\U0001f600"))
     inputs = sent[-1]
     assert len(inputs) == 6
     assert [i.ki.wScan for i in inputs] == [0x61, 0x61, 0xD83D, 0xD83D, 0xDE00, 0xDE00]

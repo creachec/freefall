@@ -87,7 +87,7 @@
   <p>From the command line you can also hide any app from capture with <code>--exclude-app &lt;bundle id&gt;</code>.</p>
 
   <h3>Audio</h3>
-  <p>In the app, the microphone is open only while you hold Control-Space. The clip goes to a speech-to-text provider, by default OpenAI (<code>gpt-4o-mini-transcribe</code>); Gemini or any OpenAI-compatible transcription server can be set instead. In Live mode (a preview, off by default) the Live model hears you continuously while Live is on.</p>
+  <p>In the app, the microphone is open only while you hold the talk shortcut (Control+Space by default). The clip goes to a speech-to-text provider, by default OpenAI (<code>gpt-4o-mini-transcribe</code>); Gemini or any OpenAI-compatible transcription server can be set instead. In Live mode (a preview, off by default) the Live model hears you continuously while Live is on.</p>
 
   <h3>Accessibility text</h3>
   <p>When a target app is set, Freefall reads that app's accessibility tree into a numbered list of on-screen elements (role, name, a short value, position) so the model can press a button by number instead of guessing pixels. Only that app's process is read, password fields are never listed, and elements outside the captured frame are dropped, so nothing the screenshot does not show reaches a model this way. In Live mode, the <code>find</code> tool reads the target app (or, with no target, the frontmost app) to match the thing you described.</p>

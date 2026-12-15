@@ -25,8 +25,9 @@ QUESTIONS = [
 def mock_http(handler):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     # Decisions uses the pooled client from providers._http; Jev opens its own.
-    with patch("httpx.AsyncClient", return_value=client), patch(
-        "freefall.decide.openai_decisions.client", return_value=client
+    with (
+        patch("httpx.AsyncClient", return_value=client),
+        patch("freefall.decide.openai_decisions.client", return_value=client),
     ):
         yield client
 
@@ -63,9 +64,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
         (request,) = calls
         self.assertEqual(request.url.path, "/v1/decisions")
         body = json.loads(request.content)
-        self.assertEqual(
-            body["input"][0]["content"][1], {"type": "input_json", "data": {"a": 1}}
-        )
+        self.assertEqual(body["input"][0]["content"][1], {"type": "input_json", "data": {"a": 1}})
         self.assertEqual(body["questions"][1]["choices"][0]["value"], "a")
         self.assertEqual(len(body["questions"][2]["levels"]), 3)
         self.assertEqual(result[0].probability, 0.3)
@@ -77,17 +76,11 @@ class AdapterTests(IsolatedAsyncioTestCase):
         def handle(request):
             body = json.loads(request.content)
             self.assertEqual(body["questions"]["done"]["type"], "noul")
-            self.assertEqual(
-                body["assets"][body["state"]["frames"][0]]["data_base64"], "YWJj"
-            )
-            return httpx.Response(
-                200, json={"answers": {"done": {"type": "noul", "noul": 0.9}}}
-            )
+            self.assertEqual(body["assets"][body["state"]["frames"][0]]["data_base64"], "YWJj")
+            return httpx.Response(200, json={"answers": {"done": {"type": "noul", "noul": 0.9}}})
 
         with mock_http(handle):
-            result = await JevDecider(api_key="test").decide(
-                QUESTIONS[:1], images=[FRAME]
-            )
+            result = await JevDecider(api_key="test").decide(QUESTIONS[:1], images=[FRAME])
         self.assertEqual(result[0].probability, 0.9)
 
     async def test_jev_openrouter(self):
@@ -98,12 +91,8 @@ class AdapterTests(IsolatedAsyncioTestCase):
             self.assertEqual(body["model"], "typesafe/jev-1.14")
             self.assertNotIn("assets", body)
             self.assertEqual(json.loads(body["state"][0])["text"], "hi")
-            self.assertEqual(
-                body["state"][1]["image_url"]["url"], "data:image/jpeg;base64,YWJj"
-            )
-            return httpx.Response(
-                200, json={"answers": {"done": {"type": "noul", "noul": 0.7}}}
-            )
+            self.assertEqual(body["state"][1]["image_url"]["url"], "data:image/jpeg;base64,YWJj")
+            return httpx.Response(200, json={"answers": {"done": {"type": "noul", "noul": 0.7}}})
 
         with mock_http(handle):
             result = await JevDecider(
@@ -154,15 +143,9 @@ class AdapterTests(IsolatedAsyncioTestCase):
             {"probability": False},
             {"name": "wrong"},
         ):
-            with mock_http(
-                lambda _: httpx.Response(
-                    200, json={"answers": [{"name": "done", **row}]}
-                )
-            ):
+            with mock_http(lambda _, row=row: httpx.Response(200, json={"answers": [{"name": "done", **row}]})):
                 with self.assertRaises(ValueError):
-                    await OpenAIDecisions(api_key="test").decide(
-                        QUESTIONS[:1], text="test"
-                    )
+                    await OpenAIDecisions(api_key="test").decide(QUESTIONS[:1], text="test")
 
     async def test_responses_incremental(self):
         class Stream(httpx.AsyncByteStream):
@@ -198,16 +181,13 @@ class AdapterTests(IsolatedAsyncioTestCase):
         ]
         with patch("freefall.providers.openai_realtime.connect") as connect:
             connect.return_value.__aenter__.return_value = ws
-            stream = OpenAIRealtime(api_key="test").stream(
-                [], images=[FRAME], audio=audio()
-            )
+            stream = OpenAIRealtime(api_key="test").stream([], images=[FRAME], audio=audio())
             self.assertEqual([x async for x in stream], ["OK"])
         events = [json.loads(call.args[0]) for call in ws.send.await_args_list]
         self.assertEqual(events[1]["item"]["content"][0]["type"], "input_image")
         self.assertEqual(
             [e["type"] for e in events[2:]],
-            ["input_audio_buffer.append"] * 2
-            + ["input_audio_buffer.commit", "response.create"],
+            ["input_audio_buffer.append"] * 2 + ["input_audio_buffer.commit", "response.create"],
         )
 
     async def test_responses_missing_key_is_a_provider_error_before_connection(self):

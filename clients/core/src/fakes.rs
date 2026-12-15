@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, FoundApp, Frame, Input};
-use crate::plan::PlannedEvent;
+use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
 
@@ -26,7 +26,13 @@ pub struct FakeCapture {
 impl FakeCapture {
     pub fn new() -> Self {
         FakeCapture {
-            display: DisplayInfo { id: 1, width_pt: 1280.0, height_pt: 800.0, scale: 1.0, origin: [0.0, 0.0] },
+            display: DisplayInfo {
+                id: 1,
+                width_pt: 1280.0,
+                height_pt: 800.0,
+                scale: 1.0,
+                origin: [0.0, 0.0],
+            },
             windows: Vec::new(),
             owner: None,
             grabs: Rc::new(RefCell::new(0)),
@@ -56,14 +62,23 @@ impl Capture for FakeCapture {
         self.windows.clone()
     }
     fn find_app(&self, name: &str) -> Option<FoundApp> {
-        self.owner.map(|binding| FoundApp { binding, display: self.display.id, name: name.to_string() })
+        self.owner.map(|binding| FoundApp {
+            binding,
+            display: self.display.id,
+            name: name.to_string(),
+        })
     }
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         *self.grabs.borrow_mut() += 1;
         // The fixture stands in for whatever the plan allows; Private-mode
         // frames report the owner the test set.
         let owner = if plan.keep.is_some() { self.owner } else { None };
-        Ok(Frame { jpeg: FIXTURE_JPEG.to_vec(), width: FIXTURE_SIZE[0], height: FIXTURE_SIZE[1], owner })
+        Ok(Frame {
+            jpeg: FIXTURE_JPEG.to_vec(),
+            width: FIXTURE_SIZE[0],
+            height: FIXTURE_SIZE[1],
+            owner,
+        })
     }
 }
 
@@ -90,19 +105,58 @@ impl Accessibility for FakeAccessibility {
     }
 }
 
+/// Records what would be posted and what the agent would hold. `fail_after`
+/// makes the next post stop after that many events, like a SendInput call
+/// that Windows cuts short; the fake then releases, as a real backend must.
 #[derive(Default)]
 pub struct FakeInput {
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
+    pub held: Rc<RefCell<Held>>,
+    /// Every release, with what it let go of.
+    pub released: Rc<RefCell<Vec<Vec<String>>>>,
+    pub fail_after: Rc<RefCell<Option<usize>>>,
 }
 
 impl Input for FakeInput {
     fn name(&self) -> &'static str {
         "fake"
     }
-    fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String> {
-        assert_ne!(mode, Mode::DryRun, "dry-run must never reach an input backend");
-        self.posted.borrow_mut().extend(events.iter().cloned().map(|e| (mode, e)));
-        Ok(if mode == Mode::Background && target.is_some() { "pid-events" } else { "hid-events" })
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        assert!(
+            !mode.posts_nothing(),
+            "dry-run and guide must never reach an input backend"
+        );
+        let cut = self.fail_after.borrow_mut().take();
+        for e in events.iter().take(cut.unwrap_or(usize::MAX)) {
+            self.posted.borrow_mut().push((mode, e.clone()));
+            self.held.borrow_mut().apply(e);
+        }
+        if cut.is_some_and(|n| n < events.len()) {
+            self.release_all()?;
+            return Err("input: blocked part way (fake)".into());
+        }
+        Ok(if mode == Mode::Background && target.is_some() {
+            "pid-events"
+        } else {
+            "hid-events"
+        })
+    }
+    fn held(&self) -> Vec<String> {
+        self.held.borrow().names()
+    }
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.borrow().names();
+        let ups = self.held.borrow().release_events();
+        let mode = self.posted.borrow().last().map(|(m, _)| *m).unwrap_or(Mode::Drive);
+        self.posted.borrow_mut().extend(ups.into_iter().map(|e| (mode, e)));
+        self.held.borrow_mut().clear();
+        self.released.borrow_mut().push(names.clone());
+        Ok(names)
     }
 }
 
@@ -160,6 +214,9 @@ pub struct FakeHandles {
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
+    pub held: Rc<RefCell<Held>>,
+    pub released: Rc<RefCell<Vec<Vec<String>>>>,
+    pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -170,7 +227,11 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let probe = FakeProbe::default();
     if let Some(t) = target {
         capture.owner = Some(t);
-        capture.windows.push(WindowInfo { owner: t, rect: [100.0, 100.0, 800.0, 500.0], on_screen: true });
+        capture.windows.push(WindowInfo {
+            owner: t,
+            rect: [100.0, 100.0, 800.0, 500.0],
+            on_screen: true,
+        });
         probe.alive.borrow_mut().insert(t.pid, t.start_time);
     }
     let ax = FakeAccessibility::default();
@@ -181,10 +242,18 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         posted: input.posted.clone(),
+        held: input.held.clone(),
+        released: input.released.clone(),
+        fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
     };
     (
-        Backends { capture: Box::new(capture), ax: Box::new(ax), input: Box::new(input), probe: Box::new(probe) },
+        Backends {
+            capture: Box::new(capture),
+            ax: Box::new(ax),
+            input: Box::new(input),
+            probe: Box::new(probe),
+        },
         handles,
     )
 }

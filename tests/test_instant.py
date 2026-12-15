@@ -32,10 +32,20 @@ from ws_test_server import socket_dir, ws_connection
         ("scroll down a bit", "scroll", dict(dy=120)),
         ("scroll up a lot", "scroll", dict(dy=-960)),
         ("please scroll down.", "scroll", dict(dy=360)),
+        ("Scroll down a full page", "scroll", dict(pages=1.0, dy=0)),
+        ("scroll down a page", "scroll", dict(pages=1.0)),
+        ("scroll up one whole screen", "scroll", dict(pages=-1.0)),
+        ("scroll down 2 pages", "scroll", dict(pages=2.0)),
+        ("scroll down three pages", "scroll", dict(pages=3.0)),
+        ("scroll up half a page", "scroll", dict(pages=-0.5)),
+        ("page down", "scroll", dict(pages=1.0)),
+        ("Page up.", "scroll", dict(pages=-1.0)),
+        ("Another page, please", "scroll", dict(pages=1.0)),
+        ("one more page", "scroll", dict(pages=1.0)),
         ("next tab", "press", dict(keys=("control", "tab"))),
         ("go to the previous tab", "press", dict(keys=("control", "shift", "tab"))),
-        ("zoom in", "press", dict(keys=(instant.PRIMARY_MODIFIER, "="))),
-        ("zoom out", "press", dict(keys=(instant.PRIMARY_MODIFIER, "-"))),
+        ("zoom in", "press", dict(keys=("cmd", "="))),
+        ("zoom out", "press", dict(keys=("cmd", "-"))),
         ("press cmd+t", "press", dict(keys=("cmd", "t"))),
         ("press command shift t", "press", dict(keys=("cmd", "shift", "t"))),
         ("press return", "press", dict(keys=("return",))),
@@ -47,25 +57,25 @@ from ws_test_server import socket_dir, ws_connection
         ("open Safari", "open", dict(text="Safari")),
         ("open my Safari tab", "open", dict(text="Safari")),
         ("switch to Chrome", "open", dict(text="Chrome")),
-        ("close window", "press", dict(keys=("option", "f4") if sys.platform == "win32" else ("cmd", "w"))),
-        ("close this tab", "press", dict(keys=(instant.PRIMARY_MODIFIER, "w"))),
-        ("new tab", "press", dict(keys=(instant.PRIMARY_MODIFIER, "t"))),
+        ("close window", "press", dict(keys=("cmd", "w"))),
+        ("close this tab", "press", dict(keys=("cmd", "w"))),
+        ("new tab", "press", dict(keys=("cmd", "t"))),
         ("hit enter", "press", dict(keys=("return",))),
-        ("go back", "press", dict(keys=("option", "left") if sys.platform == "win32" else ("cmd", "["))),
-        ("go forward", "press", dict(keys=("option", "right") if sys.platform == "win32" else ("cmd", "]"))),
-        ("refresh page", "press", dict(keys=(instant.PRIMARY_MODIFIER, "r"))),
-        ("copy", "press", dict(keys=(instant.PRIMARY_MODIFIER, "c"))),
-        ("paste", "press", dict(keys=(instant.PRIMARY_MODIFIER, "v"))),
-        ("undo", "press", dict(keys=(instant.PRIMARY_MODIFIER, "z"))),
-        ("redo", "press", dict(keys=("control", "y") if sys.platform == "win32" else ("cmd", "shift", "z"))),
-        ("select all", "press", dict(keys=(instant.PRIMARY_MODIFIER, "a"))),
+        ("go back", "press", dict(keys=("cmd", "["))),
+        ("go forward", "press", dict(keys=("cmd", "]"))),
+        ("refresh page", "press", dict(keys=("cmd", "r"))),
+        ("copy", "press", dict(keys=("cmd", "c"))),
+        ("paste", "press", dict(keys=("cmd", "v"))),
+        ("undo", "press", dict(keys=("cmd", "z"))),
+        ("redo", "press", dict(keys=("cmd", "shift", "z"))),
+        ("select all", "press", dict(keys=("cmd", "a"))),
         ("open the Downloads folder", "open", dict(text="Downloads")),
         ("open System Settings", "open", dict(text="System Settings")),
         ("open ~/Projects", "open", dict(text="~/Projects")),
     ],
 )
 def test_grammar_matches(text, kind, extra):
-    m = instant.match(text)
+    m = instant.match(text, platform="macos")  # cmd zoom; ctrl off macOS (test_platform.py)
     assert m is not None and m.kind == kind
     for k, v in extra.items():
         assert getattr(m, k) == v
@@ -110,13 +120,43 @@ def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     assert instant.plan(instant.match("a bit more", last_scroll=(0, 0, -40), now=1), 10, 10) == ["scroll 5 5 0 -40"]
 
 
+def test_a_page_is_most_of_the_frame_height_and_another_page_repeats_it():
+    """Demo parity: "Scroll down a full page" then "Another page, please" run
+    with no model call, so they fit a 3 to 4 second budget."""
+    page = instant.match("Scroll down a full page")
+    assert instant.plan(page, 1280, 800) == ["scroll 640 400 0 680"]  # 85% of 800
+    assert instant.plan(instant.match("scroll up 2 pages"), 1280, 800) == ["scroll 640 400 0 -1360"]
+    assert instant.plan(instant.match("scroll down half a page"), 1280, 800, (10, 20)) == ["scroll 10 20 0 340"]
+    # Within 15 s of a scroll, "another page" repeats that scroll, direction included.
+    up = instant.match("Another page, please", last_scroll=(100.0, 0, -680), now=105.0)
+    assert up.kind == "repeat" and instant.plan(up, 1280, 800) == ["scroll 640 400 0 -680"]
+    # Later than that, or with no scroll before, it is one page down.
+    late = instant.match("another page", last_scroll=(100.0, 0, -680), now=130.0)
+    assert late.kind == "scroll" and late.pages == 1.0
+    assert instant.match("another one", last_scroll=(100.0, 0, 680), now=101.0).kind == "repeat"
+    # Not page scrolls: these still go to the model.
+    for text in (
+        "another",
+        "another one",
+        "scroll down 40 pages",
+        "scroll down a page and click the link",
+        "go to the next page of results",
+        "another tab",
+    ):
+        assert instant.match(text) is None, text
+
+
 def test_plan_lines_parse_and_pass_through_the_gate():
     lines = []
     for text in ["scroll down", "next tab", "zoom in", "press cmd+t", "type hi", "open Safari"]:
-        lines += instant.plan(instant.match(text), 640, 400)
+        lines += instant.plan(instant.match(text, platform="macos"), 640, 400)
     assert lines == [
-        "scroll 320 200 0 360", "press control+tab", f"press {instant.PRIMARY_MODIFIER}+=",
-        "press cmd+t", 'type "hi"', 'open "Safari"',
+        "scroll 320 200 0 360",
+        "press control+tab",
+        "press cmd+=",
+        "press cmd+t",
+        'type "hi"',
+        'open "Safari"',
     ]
     for line in lines:
         assert isinstance(parse_line(line, width=640, height=400), Command)
@@ -244,7 +284,11 @@ async def client(mode="dry-run", **cfg):
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             await send(
-                ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True,
+                ws,
+                "session.create",
+                mode=mode,
+                modes=["dry-run", "background", "drive"],
+                drive_consent=True,
                 displays=[dict(id=7, width_pt=64, height_pt=48, scale=2, origin=[100, 50])],
             )
             await until(ws, "computer.label.updated", label="Listening")
@@ -292,7 +336,7 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
 
     async def run():
         async with client("dry-run") as (ws, s):
-            for i in range(7):
+            for _ in range(7):
                 t0 = time.perf_counter()
                 await send(ws, "input.text.append", text="scroll down")
                 c = (await until(ws, "computer.commands"))["cmds"][0]
@@ -306,9 +350,11 @@ def test_done_check_scroll_down_text_to_posted_event_under_50_ms_no_network(monk
                 await asyncio.wait_for(s.job, 1)
 
     asyncio.run(run())
-    print(f"\ninstant scroll: text->posted median {statistics.median(to_command):.1f} ms "
-          f"(max {max(to_command):.1f}), text->acknowledged median {statistics.median(to_ack):.1f} ms "
-          f"(max {max(to_ack):.1f}), network calls {len(net.calls)}")
+    print(
+        f"\ninstant scroll: text->posted median {statistics.median(to_command):.1f} ms "
+        f"(max {max(to_command):.1f}), text->acknowledged median {statistics.median(to_ack):.1f} ms "
+        f"(max {max(to_ack):.1f}), network calls {len(net.calls)}"
+    )
     assert net.calls == []
     assert statistics.median(to_command) < 50
     assert statistics.median(to_ack) < 50
@@ -385,7 +431,7 @@ def test_spoken_click_lands_at_the_pointer_from_push_to_talk(monkeypatch):
 
     async def run():
         async with client("dry-run", stt="fake:click") as (ws, s):
-            await ws.send(HEADER.pack(2, 0, 1) + bytes(4800))
+            await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x10\x00\xf0" * 1200)  # a square wave, not silence
             await send(ws, "input.audio.end", pointer=dict(x=132, y=74))
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == "click 64 48" and c["mode"] == "dry-run"

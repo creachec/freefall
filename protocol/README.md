@@ -15,6 +15,9 @@ validates against the schema; binary frames carry media with a 13-byte header
   Swift type) and `examples`.
 - `x-media`, `x-modes` (`dry-run` is the default), `x-capabilities`,
   `x-client-errors` and `x-observed-via`: the enumerations clients share.
+- `x-draw`: drawing on screen (shapes, ink, the answer card): the lines, options,
+  limits and user controls. The macOS client implements it; Windows and Linux
+  are marked TODO there and do not send the `draw` capability yet.
 
 Unknown fields are rejected (`additionalProperties: false`), so a field added
 on one side and not here fails the tests.
@@ -39,12 +42,19 @@ on one side and not here fails the tests.
 ## Rules every client keeps
 
 - Dry-run is the default mode: plan every event, post nothing.
+- Guide mode never acts: the client itself refuses every input-posting line
+  (click, press, type, element lines) in a guide session, whatever the brain sends.
+- `session.create.platform` (`macos`, `windows`, `linux`; absent: the brain
+  assumes its own OS) tells the brain which keyboard to plan for: ctrl
+  shortcuts on Windows and Linux, where `cmd` is the Windows or Super key.
 - Full-screen capture is the default; Private mode binds to one app instance
   (pid plus start time) and fails closed (no window, no frame; a foreign frame
   or a reused pid stops capture for good).
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
-- Esc twice stops everything (`computer.input.nack` with scope `escape`).
+- Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
+  that draws clears its drawings on one Esc and says so (`draw.event` cleared).
+- Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.

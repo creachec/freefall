@@ -9,6 +9,7 @@ scroll). Each line goes through the safety gate and the client like any other.
     pointer = "dexter"                    dexter-server at FREEFALL_DEXTER_URL
     pointer = "dexter:ws://host:8765/ws"  dexter-server at that URL
 """
+
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
@@ -23,8 +24,14 @@ __all__ = ["Pointer", "PointResult", "PointerError", "get_pointer", "pointer_url
 class Pointer(Protocol):
     name: str
 
-    async def point(self, instruction: str, *, frames, dispatch: Callable[[str], Awaitable[bool]],
-                    should_stop: Callable[[], bool] = ...) -> PointResult: ...
+    async def point(
+        self,
+        instruction: str,
+        *,
+        frames,
+        dispatch: Callable[[str], Awaitable[bool]],
+        should_stop: Callable[[], bool] = ...,
+    ) -> PointResult: ...
 
 
 def pointer_url(spec: str, cfg: Config) -> str:
@@ -38,7 +45,8 @@ def pointer_url(spec: str, cfg: Config) -> str:
     if cleartext_remote(url) and not cfg.dexter_allow_cleartext:
         raise PointerError(
             f"{url} would send app frames to another host unencrypted. Use wss:// or an SSH tunnel to a "
-            "127.0.0.1 port, or set FREEFALL_DEXTER_ALLOW_CLEARTEXT=1 on a network you trust")
+            "127.0.0.1 port, or set FREEFALL_DEXTER_ALLOW_CLEARTEXT=1 on a network you trust"
+        )
     return url
 
 

@@ -13,23 +13,14 @@ def validate(questions):
     for q in questions:
         if not q.name or q.kind not in ("predicate", "choice", "score"):
             raise ValueError("Invalid question")
-        if q.kind == "choice" and (
-            not q.options or len(set(q.options)) != len(q.options) or len(q.options) < 2
-        ):
+        if q.kind == "choice" and (not q.options or len(set(q.options)) != len(q.options) or len(q.options) < 2):
             raise ValueError("Provide at least two distinct options")
-        if (
-            q.kind == "score"
-            and q.levels is not None
-            and (type(q.levels) is not int or not 2 <= q.levels <= 10)
-        ):
+        if q.kind == "score" and q.levels is not None and (type(q.levels) is not int or not 2 <= q.levels <= 10):
             raise ValueError("Provide 2 to 10 score levels")
 
 
 def levels(q):
-    return [
-        f"Level {i} on a scale from 0 to {(q.levels or 5) - 1}"
-        for i in range(q.levels or 5)
-    ]
+    return [f"Level {i} on a scale from 0 to {(q.levels or 5) - 1}" for i in range(q.levels or 5)]
 
 
 def number(value, maximum=1):
@@ -113,9 +104,7 @@ class StructuredDecider:
         self.provider = provider
         self.name = f"structured:{provider.name}"
 
-    async def decide(
-        self, questions: list[Question], *, text="", images=(), state=None
-    ):
+    async def decide(self, questions: list[Question], *, text="", images=(), state=None):
         if not questions:
             return []
         validate(questions)
@@ -137,9 +126,7 @@ class StructuredDecider:
         messages = [Message("system", _PROMPT), Message("user", json.dumps(payload))]
         chunks = [
             chunk
-            async for chunk in self.provider.stream(
-                messages, images=images, max_tokens=max(800, 128 * len(questions))
-            )
+            async for chunk in self.provider.stream(messages, images=images, max_tokens=max(800, 128 * len(questions)))
         ]
         raw = "".join(chunks).strip()
         if raw.startswith("```") and raw.endswith("```"):

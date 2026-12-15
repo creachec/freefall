@@ -1,4 +1,5 @@
 """Scripted decider for tests: answers come from a dict, calls are recorded."""
+
 from __future__ import annotations
 
 import asyncio

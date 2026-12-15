@@ -18,9 +18,7 @@ def test_frame_wait_uses_the_remaining_deadline_instead_of_a_full_poll(monkeypat
             ring.push(Frame(b"", 1, 1, now))
 
     loop = SimpleNamespace(time=lambda: now)
-    monkeypatch.setattr(
-        ring_module, "asyncio", SimpleNamespace(get_running_loop=lambda: loop, sleep=sleep)
-    )
+    monkeypatch.setattr(ring_module, "asyncio", SimpleNamespace(get_running_loop=lambda: loop, sleep=sleep))
 
     assert asyncio.run(ring.wait_for(lambda frame: True, timeout=0.25, poll=1.0)) is None
     assert calls == [0.25]

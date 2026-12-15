@@ -3,6 +3,7 @@
 ctypes only: no new dependency, and nothing here is imported on other platforms
 except for the shared tag constant (which is plain data).
 """
+
 from __future__ import annotations
 
 import ctypes

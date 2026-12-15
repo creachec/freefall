@@ -4,6 +4,7 @@ One file per session under `runs/`. Each line is a JSON object with `t`
 (session seconds), `type` and fields. Frames are not stored, only their
 sizes and timestamps. Typed text is stored, so treat runs/ as private.
 """
+
 from __future__ import annotations
 
 import json
@@ -65,7 +66,8 @@ def iter_run(path: str | Path) -> Iterator[dict[str, Any]]:
                 line = row.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise RunRecordError(
-                    lineno, "invalid UTF-8",
+                    lineno,
+                    "invalid UTF-8",
                     unterminated=unterminated and exc.reason == "unexpected end of data",
                 ) from None
             try:

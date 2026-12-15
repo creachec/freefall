@@ -1,3 +1,4 @@
+import ApplicationServices
 import AVFoundation
 import CoreGraphics
 import Foundation
@@ -8,6 +9,18 @@ import Testing
 
 /// Everything here is offline: no screen capture, no microphone, no posted events.
 @Suite struct ClientTests {
+    // MARK: Self-test session switches
+
+    @Test func sessionsCaptureAndTapByDefaultAndBlankFramesHoldNoPixels() throws {
+        let cfg = SessionConfig()
+        #expect(cfg.captureEnabled && cfg.inputTap && !cfg.blankFrames && cfg.flyToTargets)
+        #expect(!cfg.speakLive && cfg.speech == nil)  // spoken replies are opt-in
+        #expect(!ClientSession(config: cfg).speakLive)
+        let jpeg = try #require(ClientSession.grayJPEG(width: 64, height: 40))
+        #expect(jpeg.prefix(2) == Data([0xFF, 0xD8]))
+        #expect(ClientSession.grayJPEG(width: 0, height: 40) == nil)
+    }
+
     // MARK: Executor, dry-run
 
     @Test func wireModeCannotUpgradeInput() {
@@ -579,6 +592,17 @@ import Testing
         m.advance(pointer: .zero, now: start + 3.5)
         #expect(answer == false)  // time-out means no
         #expect(m.confirm == nil)
+    }
+
+    @Test func confirmWaitUsesTheShorterOfBrainAndSettings() {
+        #expect(ClientSession.confirmWait(requested: 60, limit: 3) == 3)
+        #expect(ClientSession.confirmWait(requested: 60, limit: 10) == 10)
+        #expect(ClientSession.confirmWait(requested: 5, limit: 10) == 5)
+        #expect(ClientSession.confirmWait(requested: .nan, limit: 3) == 3)
+        #expect(ClientSession.confirmWait(requested: 60, limit: 0) == 10)
+        var cfg = SessionConfig()
+        cfg.confirmCountdown = 3
+        #expect(ClientSession(config: cfg).confirmCountdown == 3)
     }
 
     @Test func leavingTheWaitingStateAnswersNoOnce() {

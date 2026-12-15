@@ -1,4 +1,5 @@
 """Pure-Pillow image helpers: downscale, JPEG encode and change gating."""
+
 from __future__ import annotations
 
 import io

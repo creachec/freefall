@@ -18,16 +18,52 @@ pub struct ProcProbe;
 impl ProcessProbe for ProcProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         if cfg!(target_os = "linux") {
-            std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().as_deref().and_then(start_time_from_stat)
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .as_deref()
+                .and_then(start_time_from_stat)
         } else {
             None
         }
     }
 }
 
+/// The names a process answers to for `--private`: /proc/PID/comm and the
+/// file name of /proc/PID/exe. Empty off Linux.
+pub fn names(pid: u32) -> Vec<String> {
+    let mut out = Vec::new();
+    if !cfg!(target_os = "linux") {
+        return out;
+    }
+    if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        out.push(comm.trim().to_string());
+    }
+    if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe"))
+        && let Some(name) = exe_name(&exe.to_string_lossy())
+        && !out.contains(&name)
+    {
+        out.push(name);
+    }
+    out.retain(|n| !n.is_empty());
+    out
+}
+
+/// File name of an executable path; drops the " (deleted)" suffix /proc adds.
+pub fn exe_name(path: &str) -> Option<String> {
+    let path = path.strip_suffix(" (deleted)").unwrap_or(path);
+    path.rsplit('/').next().filter(|n| !n.is_empty()).map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exe_names() {
+        assert_eq!(exe_name("/usr/bin/gedit"), Some("gedit".into()));
+        assert_eq!(exe_name("/opt/app/bin/app (deleted)"), Some("app".into()));
+        assert_eq!(exe_name("/"), None);
+    }
 
     #[test]
     fn parses_start_time_even_with_odd_command_names() {

@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::fakes;
+use freefall_client_core::lines::DrawCommand;
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::privacy::{ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::{BrainEvent, InkDraw, Mode, Point};
@@ -16,7 +17,11 @@ use freefall_client_core::runner::{self, Args, FAKE_TARGET};
 use freefall_client_core::safety::{ConfirmPolicy, Decision};
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::{Transport, WsTransport};
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{GlobalFree, HANDLE, POINT};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId,
 };
@@ -30,6 +35,15 @@ const PUMP_SLICE: Duration = Duration::from_millis(12);
 const MIC_HUD_INTERVAL: Duration = Duration::from_millis(40);
 const STATE_INTERVAL: Duration = Duration::from_millis(500);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+/// Guaranteed fresh-frame cadence even on a static desktop so the brain's
+/// `fresh_after` gate never times out waiting for Command #2+.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(900);
+/// Brief settle after `open "App"` so the newly launched window paints before Turn 2 sees the frame.
+const OPEN_SETTLE_DELAY: Duration = Duration::from_millis(350);
+/// Auto-recovery delays back to `Listening` after transient error / mouse-nudge interrupts.
+const ERROR_RECOVER_DELAY: Duration = Duration::from_secs(4);
+const INTERRUPT_RECOVER_DELAY: Duration = Duration::from_millis(1500);
+const CF_UNICODETEXT: u32 = 13;
 
 fn cursor_point() -> Option<Point> {
     let mut pt = POINT::default();
@@ -49,6 +63,49 @@ fn frontmost_binding() -> Option<TargetBinding> {
     Some(TargetBinding { pid, start_time })
 }
 
+/// Copy UTF-16 text to the Windows clipboard cleanly via Win32 clipboard APIs.
+pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    let mut opened = false;
+    for _ in 0..5 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            opened = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    if !opened {
+        return Err("could not open Windows clipboard".into());
+    }
+
+    let result = (|| -> Result<(), String> {
+        unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {}", e.message()))?;
+        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, byte_len) }
+            .map_err(|e| format!("GlobalAlloc failed: {}", e.message()))?;
+        let ptr = unsafe { GlobalLock(hmem) } as *mut u16;
+        if ptr.is_null() {
+            let _ = unsafe { GlobalFree(Some(hmem)) };
+            return Err("GlobalLock failed".into());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            let _ = GlobalUnlock(hmem);
+        }
+        if let Err(e) = unsafe { SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))) } {
+            let _ = unsafe { GlobalFree(Some(hmem)) };
+            return Err(format!("SetClipboardData failed: {}", e.message()));
+        }
+        Ok(())
+    })();
+
+    unsafe {
+        let _ = CloseClipboard();
+    }
+    result
+}
+
 fn mode_label_pt(mode: Mode) -> &'static str {
     match mode {
         Mode::DryRun => "Simulação",
@@ -65,9 +122,53 @@ pub(crate) fn phase_from_label(label: &str, live_active: bool) -> Option<HudPhas
         "working" | "acting" | "executando" => Some(HudPhase::Acting),
         "paused" | "waiting for you" | "pausado" | "aguardando" => Some(HudPhase::Paused),
         "idle" | "em espera" => Some(if live_active { HudPhase::Listening } else { HudPhase::Idle }),
-        "done" | "pronto" => Some(HudPhase::Done),
+        "done" | "pronto" => Some(if live_active { HudPhase::Listening } else { HudPhase::Done }),
         "error" | "erro" => Some(HudPhase::Error),
         _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ShapeGeom {
+    x: f64,
+    y: f64,
+    x2: Option<f64>,
+    y2: Option<f64>,
+    w: Option<f64>,
+    h: Option<f64>,
+    radius: Option<f64>,
+}
+
+impl ShapeGeom {
+    fn map_to_screen(self, mapping: Option<Mapping>) -> Self {
+        let is_unit = |v: f64| (0.0..=1.0).contains(&v);
+        let unit_coords = is_unit(self.x)
+            && is_unit(self.y)
+            && self.x2.is_none_or(is_unit)
+            && self.y2.is_none_or(is_unit)
+            && self.w.is_none_or(is_unit)
+            && self.h.is_none_or(is_unit)
+            && self.radius.is_none_or(is_unit);
+
+        if !unit_coords
+            && let Some(m) = mapping
+            && m.frame[0] > 0
+            && m.frame[1] > 0
+        {
+            let sx = m.region[2] / f64::from(m.frame[0]);
+            let sy = m.region[3] / f64::from(m.frame[1]);
+            Self {
+                x: m.region[0] + self.x * sx,
+                y: m.region[1] + self.y * sy,
+                x2: self.x2.map(|v| m.region[0] + v * sx),
+                y2: self.y2.map(|v| m.region[1] + v * sy),
+                w: self.w.map(|v| v * sx),
+                h: self.h.map(|v| v * sy),
+                radius: self.radius.map(|v| v * sx.min(sy)),
+            }
+        } else {
+            self
+        }
     }
 }
 
@@ -79,15 +180,16 @@ pub(crate) fn ink_to_item(ink: &InkDraw, mapping: Option<Mapping>) -> InkDrawIte
     };
     let mut x = ink.param_f64("x").or_else(|| ink.param_f64("x1")).or(ink.x).unwrap_or(0.0);
     let mut y = ink.param_f64("y").or_else(|| ink.param_f64("y1")).or(ink.y).unwrap_or(0.0);
-    let mut x2 = ink.param_f64("x2").or(ink.x2);
-    let mut y2 = ink.param_f64("y2").or(ink.y2);
-    let mut w = ink.param_f64("w").or_else(|| ink.param_f64("width")).or(ink.w);
-    let mut h = ink.param_f64("h").or_else(|| ink.param_f64("height")).or(ink.h);
+    let x2 = ink.param_f64("x2").or(ink.x2);
+    let y2 = ink.param_f64("y2").or(ink.y2);
+    let w = ink.param_f64("w").or_else(|| ink.param_f64("width")).or(ink.w);
+    let h = ink.param_f64("h").or_else(|| ink.param_f64("height")).or(ink.h);
     let mut radius = ink.param_f64("radius").or_else(|| ink.param_f64("r")).or(ink.radius);
 
     // Brain `tool_find` sends `shape="circle"` with a bounding box `{x, y, w, h}`
     // rather than center + radius; convert to center + radius for the HUD SDF ring.
-    if kind.eq_ignore_ascii_case("circle") && radius.is_none()
+    if kind.eq_ignore_ascii_case("circle")
+        && radius.is_none()
         && let (Some(bw), Some(bh)) = (w, h)
     {
         x += bw * 0.5;
@@ -95,49 +197,68 @@ pub(crate) fn ink_to_item(ink: &InkDraw, mapping: Option<Mapping>) -> InkDrawIte
         radius = Some(bw.max(bh) * 0.5);
     }
 
-    let is_unit = |v: f64| (0.0..=1.0).contains(&v);
-    let unit_coords = is_unit(x)
-        && is_unit(y)
-        && x2.is_none_or(is_unit)
-        && y2.is_none_or(is_unit)
-        && w.is_none_or(is_unit)
-        && h.is_none_or(is_unit)
-        && radius.is_none_or(is_unit);
-
-    if !unit_coords
-        && let Some(m) = mapping
-        && m.frame[0] > 0
-        && m.frame[1] > 0
-    {
-        let sx = m.region[2] / f64::from(m.frame[0]);
-        let sy = m.region[3] / f64::from(m.frame[1]);
-        x = m.region[0] + x * sx;
-        y = m.region[1] + y * sy;
-        x2 = x2.map(|v| m.region[0] + v * sx);
-        y2 = y2.map(|v| m.region[1] + v * sy);
-        w = w.map(|v| v * sx);
-        h = h.map(|v| v * sy);
-        radius = radius.map(|v| v * sx.min(sy));
-    }
+    let g = ShapeGeom { x, y, x2, y2, w, h, radius }.map_to_screen(mapping);
 
     InkDrawItem {
         kind,
-        x,
-        y,
-        x2,
-        y2,
-        w,
-        h,
-        radius,
+        x: g.x,
+        y: g.y,
+        x2: g.x2,
+        y2: g.y2,
+        w: g.w,
+        h: g.h,
+        radius: g.radius,
         text: ink.param_str("text").map(str::to_string).or_else(|| ink.text.clone()),
         color: ink.color.clone(),
         ttl_s: ink.ttl_seconds(),
     }
 }
 
+/// Forward a parsed `DrawCommand` (`answer`, `clear`, shapes) to the HUD / Ink overlay.
+pub(crate) fn apply_draw_command(draw: DrawCommand, hud: &dyn HudHandle, mapping: Option<Mapping>) {
+    match draw {
+        DrawCommand::Answer { text } => {
+            hud.update(HudUpdate::AnswerShow(text));
+        }
+        DrawCommand::Clear => {
+            hud.update(HudUpdate::InkClear);
+        }
+        DrawCommand::Shape {
+            kind,
+            x,
+            y,
+            x2,
+            y2,
+            w,
+            h,
+            radius,
+            text,
+            color,
+            ttl_s,
+        } => {
+            let g = ShapeGeom { x, y, x2, y2, w, h, radius }.map_to_screen(mapping);
+            hud.update(HudUpdate::InkAdd(InkDrawItem {
+                kind,
+                x: g.x,
+                y: g.y,
+                x2: g.x2,
+                y2: g.y2,
+                w: g.w,
+                h: g.h,
+                radius: g.radius,
+                text,
+                color,
+                ttl_s,
+            }));
+        }
+        DrawCommand::Noop => {}
+    }
+}
+
 struct LiveControl<'a> {
     hud: &'a dyn HudHandle,
     provider: Option<&'a str>,
+    speak: bool,
     mic: &'a mut Option<WinMic>,
     live_active: &'a mut bool,
     live_wanted: &'a mut bool,
@@ -164,7 +285,7 @@ impl LiveControl<'_> {
                 }
             }
         }
-        client.start_live(self.provider)?;
+        client.start_live(self.provider, self.speak)?;
         *self.live_active = true;
         *self.live_wanted = true;
         self.hud.update(HudUpdate::LiveActive(true));
@@ -214,6 +335,7 @@ impl LiveControl<'_> {
         *self.active_confirm = None;
         self.hud.update(HudUpdate::ConfirmClear);
         self.hud.update(HudUpdate::InkClear);
+        self.hud.update(HudUpdate::AnswerClear);
         self.hud.update(HudUpdate::LiveActive(false));
         self.hud.update(HudUpdate::MicLevel(0.0));
         self.hud.update(HudUpdate::Phase(HudPhase::Idle));
@@ -225,8 +347,14 @@ impl LiveControl<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct BrainEventOutcome {
+    pub acted: bool,
+    pub transient_error: bool,
+    pub phase_changed: bool,
+}
+
 /// Translate one brain event into HUD updates and daemon state changes.
-/// Returns `true` when the event executed commands (prompting an immediate frame refresh).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_brain_event(
     event: BrainEvent,
@@ -237,18 +365,30 @@ pub(crate) fn apply_brain_event(
     ptt_active: bool,
     mic: &mut Option<WinMic>,
     active_confirm: &mut Option<String>,
-) -> bool {
+) -> BrainEventOutcome {
     match event {
         BrainEvent::Label(l) => {
+            let mut phase_changed = false;
             if let Some(phase) = phase_from_label(&l.label, *live_active) {
                 hud.update(HudUpdate::Phase(phase));
+                phase_changed = true;
             }
-            hud.update(HudUpdate::Label { label: l.label, detail: l.detail });
-            false
+            hud.update(HudUpdate::Label {
+                label: l.label,
+                detail: l.detail,
+            });
+            BrainEventOutcome {
+                phase_changed,
+                ..Default::default()
+            }
         }
         BrainEvent::Commands(_) => {
             hud.update(HudUpdate::Phase(HudPhase::Acting));
-            true
+            BrainEventOutcome {
+                acted: true,
+                phase_changed: true,
+                ..Default::default()
+            }
         }
         BrainEvent::ConfirmRequest(r) => {
             if confirm_policy == ConfirmPolicy::Interactive {
@@ -259,12 +399,16 @@ pub(crate) fn apply_brain_event(
                     summary: r.summary,
                     countdown_s: r.countdown_s,
                 }));
+                return BrainEventOutcome {
+                    phase_changed: true,
+                    ..Default::default()
+                };
             }
-            false
+            BrainEventOutcome::default()
         }
         BrainEvent::Say(s) => {
             hud.update(HudUpdate::Say(s.text));
-            false
+            BrainEventOutcome::default()
         }
         BrainEvent::Error(e) => {
             hud.update(HudUpdate::Phase(HudPhase::Error));
@@ -272,24 +416,39 @@ pub(crate) fn apply_brain_event(
                 label: format!("Erro: {}", e.code),
                 detail: Some(e.message),
             });
-            false
+            BrainEventOutcome {
+                transient_error: true,
+                ..Default::default()
+            }
         }
         BrainEvent::TaskUpdated(t) => {
-            match t.state.as_str() {
-                "active" => hud.update(HudUpdate::Phase(HudPhase::Thinking)),
-                "done" => hud.update(HudUpdate::Phase(if *live_active {
-                    HudPhase::Listening
-                } else {
-                    HudPhase::Done
-                })),
-                "stopped" => hud.update(HudUpdate::Phase(if *live_active {
-                    HudPhase::Listening
-                } else {
-                    HudPhase::Idle
-                })),
-                _ => {}
+            let phase_changed = match t.state.as_str() {
+                "active" => {
+                    hud.update(HudUpdate::Phase(HudPhase::Thinking));
+                    true
+                }
+                "done" => {
+                    hud.update(HudUpdate::Phase(if *live_active {
+                        HudPhase::Listening
+                    } else {
+                        HudPhase::Done
+                    }));
+                    true
+                }
+                "stopped" => {
+                    hud.update(HudUpdate::Phase(if *live_active {
+                        HudPhase::Listening
+                    } else {
+                        HudPhase::Idle
+                    }));
+                    true
+                }
+                _ => false,
+            };
+            BrainEventOutcome {
+                phase_changed,
+                ..Default::default()
             }
-            false
         }
         BrainEvent::LiveState(s) => {
             *live_active = s.on;
@@ -320,11 +479,17 @@ pub(crate) fn apply_brain_event(
                     });
                 }
             }
-            false
+            BrainEventOutcome {
+                phase_changed: true,
+                ..Default::default()
+            }
         }
         BrainEvent::LiveTranscript(t) => {
-            hud.update(HudUpdate::Transcript { role: t.role, text: t.text });
-            false
+            hud.update(HudUpdate::Transcript {
+                role: t.role,
+                text: t.text,
+            });
+            BrainEventOutcome::default()
         }
         BrainEvent::LiveActivity(a) => {
             if a.interrupted == Some(true)
@@ -332,12 +497,18 @@ pub(crate) fn apply_brain_event(
                 || a.listening == Some(true)
             {
                 hud.update(HudUpdate::Phase(HudPhase::Listening));
-            } else if (a.who.as_deref() == Some("agent") && a.active == Some(true))
-                || a.speaking == Some(true)
-            {
+                return BrainEventOutcome {
+                    phase_changed: true,
+                    ..Default::default()
+                };
+            } else if (a.who.as_deref() == Some("agent") && a.active == Some(true)) || a.speaking == Some(true) {
                 hud.update(HudUpdate::Phase(HudPhase::Acting));
+                return BrainEventOutcome {
+                    phase_changed: true,
+                    ..Default::default()
+                };
             }
-            false
+            BrainEventOutcome::default()
         }
         BrainEvent::InkDraw(ink) => {
             if ink.is_clear() {
@@ -345,13 +516,15 @@ pub(crate) fn apply_brain_event(
             } else {
                 hud.update(HudUpdate::InkAdd(ink_to_item(&ink, mapping)));
             }
-            false
+            BrainEventOutcome::default()
         }
-        BrainEvent::SessionCreated(_) | BrainEvent::AxQuery(_) | BrainEvent::Other(_) => false,
+        BrainEvent::SessionCreated(_) | BrainEvent::AxQuery(_) | BrainEvent::Other(_) => {
+            BrainEventOutcome::default()
+        }
     }
 }
 
-/// Sleep up to `delay` while keeping HUD actions responsive (e.g., Quit while disconnected).
+/// Sleep up to `delay` while keeping HUD actions responsive (e.g., Quit/Copy while disconnected).
 fn wait_reconnect(
     delay: Duration,
     hud: &dyn HudHandle,
@@ -373,6 +546,12 @@ fn wait_reconnect(
                     *live_wanted = !*live_wanted;
                     hud.update(HudUpdate::LiveActive(*live_wanted));
                 }
+                HudAction::CopyAnswer(text) => {
+                    let _ = copy_to_clipboard(&text);
+                }
+                HudAction::DismissAnswer => {
+                    hud.update(HudUpdate::AnswerClear);
+                }
                 HudAction::SwitchMode(m) => {
                     if can_switch_mode(m, a, has_hooks, hud, *current_mode) {
                         *current_mode = m;
@@ -381,6 +560,7 @@ fn wait_reconnect(
                 }
                 HudAction::StopNow
                 | HudAction::SubmitText(_)
+                | HudAction::InsertAnswer(_)
                 | HudAction::ConfirmReply { .. } => {}
             }
         }
@@ -447,6 +627,7 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
     let mut pending_initial_text = a.text.clone();
     let mut quit = false;
     let refresh = Duration::from_millis(a.frame_interval_ms);
+    let speak = a.system_speech();
 
     while !quit {
         let backends = if a.fake {
@@ -464,6 +645,7 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
             a.confirm
         };
         cfg.live_capable = true;
+        cfg.draw_capable = a.hud_enabled();
         if let Some(name) = &a.private {
             cfg.scope = runner::private_scope(name, backends.capture.as_ref())?;
         }
@@ -489,9 +671,9 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
             }
         };
 
-        let speech = a.system_speech().then(crate::speech::system).flatten();
+        let speech = speak.then(crate::speech::system).flatten();
         let voice_out: Option<Box<dyn freefall_client_core::backend::VoiceOut>> =
-            Some(Box::new(WinVoiceOut::new()));
+            if speak { Some(Box::new(WinVoiceOut::new())) } else { None };
         let mut client = Client::new(cfg, transport, backends)
             .with_speech(speech)
             .with_voice_out(voice_out);
@@ -533,26 +715,30 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
         let mut live_active = false;
         let mut ptt_active = false;
         let mut ptt_sent_audio = false;
+        let mut live_resume_after_ptt = false;
         let mut active_confirm: Option<String> = None;
+        let mut phase_recover_at: Option<Instant> = None;
         let mut reconnect_now = false;
         let mut last_frame = Instant::now();
+        let mut last_sent_frame = Instant::now();
         let mut last_state = Instant::now();
         let mut last_mic_hud = Instant::now();
 
-        if let Some(text) = pending_initial_text.take() {
-            if client.send_text(&text).is_ok() {
-                hud.update(HudUpdate::Phase(HudPhase::Thinking));
-                hud.update(HudUpdate::Label {
-                    label: "Pensando".into(),
-                    detail: Some(text),
-                });
-            }
+        if let Some(text) = pending_initial_text.take()
+            && client.send_text(&text).is_ok()
+        {
+            hud.update(HudUpdate::Phase(HudPhase::Thinking));
+            hud.update(HudUpdate::Label {
+                label: "Pensando".into(),
+                detail: Some(text),
+            });
         }
 
         if live_wanted {
             let mut ctrl = LiveControl {
                 hud: hud.as_ref(),
                 provider: a.live_provider.as_deref(),
+                speak,
                 mic: &mut mic,
                 live_active: &mut live_active,
                 live_wanted: &mut live_wanted,
@@ -572,9 +758,12 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                 for ev in mon.drain(client.started_at()) {
                     match client.on_user_event(ev) {
                         Ok(Decision::KillAll) => {
+                            live_resume_after_ptt = false;
+                            phase_recover_at = None;
                             let mut ctrl = LiveControl {
                                 hud: hud.as_ref(),
                                 provider: a.live_provider.as_deref(),
+                                speak,
                                 mic: &mut mic,
                                 live_active: &mut live_active,
                                 live_wanted: &mut live_wanted,
@@ -588,6 +777,9 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                                 label: "Interrompido".into(),
                                 detail: None,
                             });
+                            if live_active {
+                                phase_recover_at = Some(Instant::now() + INTERRUPT_RECOVER_DELAY);
+                            }
                         }
                         Ok(Decision::Ignore) => {}
                         Err(_) => {
@@ -601,18 +793,25 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                 break;
             }
 
-            // 2. Global hotkeys (PTT, Live toggle, quick text, single-Esc silence)
+            // 2. Global hotkeys (PTT, Live toggle, quick text, single-Esc silence + clear)
             if let Some(mon) = &monitor {
                 for hk in mon.drain_hotkeys() {
                     match hk {
                         HotkeyEvent::SingleEscape => {
                             client.stop_speech_now();
                             hud.update(HudUpdate::InkClear);
+                            hud.update(HudUpdate::AnswerClear);
+                            if client.cfg.draw_capable {
+                                let _ = client.send_draw_event("cleared", Vec::new(), "user");
+                            }
                         }
                         HotkeyEvent::ToggleLive => {
+                            live_resume_after_ptt = false;
+                            phase_recover_at = None;
                             let mut ctrl = LiveControl {
                                 hud: hud.as_ref(),
                                 provider: a.live_provider.as_deref(),
+                                speak,
                                 mic: &mut mic,
                                 live_active: &mut live_active,
                                 live_wanted: &mut live_wanted,
@@ -627,10 +826,12 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                         HotkeyEvent::PttDown => {
                             client.clear_stop();
                             client.stop_speech_now();
+                            phase_recover_at = None;
                             if live_active {
+                                // Temporarily pause Live during PTT, then auto-resume on PttUp.
+                                live_resume_after_ptt = true;
                                 let _ = client.stop_live();
                                 live_active = false;
-                                live_wanted = false;
                                 hud.update(HudUpdate::LiveActive(false));
                             }
                             if mic.is_none() {
@@ -668,31 +869,67 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                                     }
                                 }
                             }
-                            if !live_active {
-                                mic = None;
-                                hud.update(HudUpdate::MicLevel(0.0));
-                            }
                             if reconnect_now {
                                 break;
                             }
-                            if ptt_sent_audio {
+                            let sent_audio = ptt_sent_audio;
+                            ptt_sent_audio = false;
+                            if sent_audio {
+                                // Guarantee a fresh frame is queued right as the PTT utterance closes.
+                                if last_sent_frame.elapsed() >= Duration::from_millis(250)
+                                    && let Ok(true) = client.capture_once()
+                                {
+                                    let now = Instant::now();
+                                    last_frame = now;
+                                    last_sent_frame = now;
+                                }
                                 if client.send_audio_end(cursor_point()).is_err() {
                                     reconnect_now = true;
                                     break;
                                 }
-                                hud.update(HudUpdate::Phase(HudPhase::Thinking));
-                                hud.update(HudUpdate::Label {
-                                    label: "Pensando".into(),
-                                    detail: None,
-                                });
-                            } else {
-                                hud.update(HudUpdate::Phase(HudPhase::Idle));
-                                hud.update(HudUpdate::Label {
-                                    label: "Em espera".into(),
-                                    detail: None,
-                                });
                             }
-                            ptt_sent_audio = false;
+                            if live_resume_after_ptt {
+                                live_resume_after_ptt = false;
+                                let mut ctrl = LiveControl {
+                                    hud: hud.as_ref(),
+                                    provider: a.live_provider.as_deref(),
+                                    speak,
+                                    mic: &mut mic,
+                                    live_active: &mut live_active,
+                                    live_wanted: &mut live_wanted,
+                                    ptt_active: &mut ptt_active,
+                                    active_confirm: &mut active_confirm,
+                                };
+                                if ctrl.start_live(&mut client).is_err() {
+                                    reconnect_now = true;
+                                    break;
+                                }
+                                if sent_audio {
+                                    hud.update(HudUpdate::Phase(HudPhase::Thinking));
+                                    hud.update(HudUpdate::Label {
+                                        label: "Pensando".into(),
+                                        detail: None,
+                                    });
+                                }
+                            } else {
+                                if !live_active {
+                                    mic = None;
+                                    hud.update(HudUpdate::MicLevel(0.0));
+                                }
+                                if sent_audio {
+                                    hud.update(HudUpdate::Phase(HudPhase::Thinking));
+                                    hud.update(HudUpdate::Label {
+                                        label: "Pensando".into(),
+                                        detail: None,
+                                    });
+                                } else {
+                                    hud.update(HudUpdate::Phase(HudPhase::Idle));
+                                    hud.update(HudUpdate::Label {
+                                        label: "Em espera".into(),
+                                        detail: None,
+                                    });
+                                }
+                            }
                         }
                         HotkeyEvent::ToggleTextInput => {
                             hud.update(HudUpdate::ToggleTextInput);
@@ -708,9 +945,12 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
             for action in hud.drain_actions() {
                 match action {
                     HudAction::ToggleLive => {
+                        live_resume_after_ptt = false;
+                        phase_recover_at = None;
                         let mut ctrl = LiveControl {
                             hud: hud.as_ref(),
                             provider: a.live_provider.as_deref(),
+                            speak,
                             mic: &mut mic,
                             live_active: &mut live_active,
                             live_wanted: &mut live_wanted,
@@ -723,10 +963,13 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                         }
                     }
                     HudAction::StopNow => {
+                        live_resume_after_ptt = false;
+                        phase_recover_at = None;
                         let _ = client.send_escape_nack();
                         let mut ctrl = LiveControl {
                             hud: hud.as_ref(),
                             provider: a.live_provider.as_deref(),
+                            speak,
                             mic: &mut mic,
                             live_active: &mut live_active,
                             live_wanted: &mut live_wanted,
@@ -739,7 +982,12 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                         let trimmed = text.trim();
                         if !trimmed.is_empty() {
                             client.clear_stop();
-                            let _ = client.capture_if_changed();
+                            phase_recover_at = None;
+                            if let Ok(true) = client.capture_once() {
+                                let now = Instant::now();
+                                last_frame = now;
+                                last_sent_frame = now;
+                            }
                             if client.send_text(trimmed).is_err() {
                                 reconnect_now = true;
                                 break;
@@ -749,6 +997,32 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                                 label: "Pensando".into(),
                                 detail: Some(trimmed.to_string()),
                             });
+                        }
+                    }
+                    HudAction::InsertAnswer(text) => {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            client.clear_stop();
+                            if client.send_answer_insert(trimmed).is_err() {
+                                reconnect_now = true;
+                                break;
+                            }
+                            hud.update(HudUpdate::Label {
+                                label: "Digitando...".into(),
+                                detail: None,
+                            });
+                            if live_active {
+                                phase_recover_at = Some(Instant::now() + INTERRUPT_RECOVER_DELAY);
+                            }
+                        }
+                    }
+                    HudAction::CopyAnswer(text) => {
+                        let _ = copy_to_clipboard(&text);
+                    }
+                    HudAction::DismissAnswer => {
+                        hud.update(HudUpdate::AnswerClear);
+                        if client.cfg.draw_capable {
+                            let _ = client.send_draw_event("dismissed", Vec::new(), "user");
                         }
                     }
                     HudAction::ConfirmReply { confirm_id, approved } => {
@@ -818,17 +1092,27 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
             for _ in 0..16 {
                 match client.pump(slice) {
                     Ok(Some(ev)) => {
-                        if apply_brain_event(
+                        let mapping = client.latest_mapping();
+                        for draw in client.drain_draws() {
+                            apply_draw_command(draw, hud.as_ref(), mapping);
+                        }
+                        let outcome = apply_brain_event(
                             ev,
                             hud.as_ref(),
                             client.cfg.confirm,
-                            client.latest_mapping(),
+                            mapping,
                             &mut live_active,
                             ptt_active,
                             &mut mic,
                             &mut active_confirm,
-                        ) {
+                        );
+                        if outcome.acted {
                             acted = true;
+                        }
+                        if outcome.transient_error && live_active {
+                            phase_recover_at = Some(Instant::now() + ERROR_RECOVER_DELAY);
+                        } else if outcome.phase_changed {
+                            phase_recover_at = None;
                         }
                         if tick_start.elapsed() >= Duration::from_millis(16) {
                             break;
@@ -854,13 +1138,56 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
                 break;
             }
 
-            // 6. Refresh screen frames on acted commands or configured cadence
-            if acted || last_frame.elapsed() >= refresh {
-                if client.capture_if_changed().is_err() {
-                    reconnect_now = true;
-                    break;
+            // 5b. Auto-recover HUD phase back to `Listening` after transient error / interrupt.
+            if let Some(at) = phase_recover_at
+                && Instant::now() >= at
+            {
+                phase_recover_at = None;
+                if live_active && !ptt_active && active_confirm.is_none() {
+                    hud.update(HudUpdate::Phase(HudPhase::Listening));
+                    hud.update(HudUpdate::Label {
+                        label: "Ouvindo".into(),
+                        detail: a.live_provider.clone(),
+                    });
                 }
-                last_frame = Instant::now();
+            }
+
+            // 6. Refresh screen frames: settle after `open`, heartbeat on static desktop, else on change.
+            let opened = client.last_executed_open();
+            if opened {
+                thread::sleep(OPEN_SETTLE_DELAY);
+                match client.capture_once() {
+                    Ok(sent) => {
+                        let now = Instant::now();
+                        last_frame = now;
+                        if sent {
+                            last_sent_frame = now;
+                        }
+                    }
+                    Err(_) => {
+                        reconnect_now = true;
+                        break;
+                    }
+                }
+            } else if acted || last_frame.elapsed() >= refresh {
+                let cap_res = if last_sent_frame.elapsed() >= HEARTBEAT_INTERVAL {
+                    client.capture_once()
+                } else {
+                    client.capture_if_changed()
+                };
+                match cap_res {
+                    Ok(sent) => {
+                        let now = Instant::now();
+                        last_frame = now;
+                        if sent {
+                            last_sent_frame = now;
+                        }
+                    }
+                    Err(_) => {
+                        reconnect_now = true;
+                        break;
+                    }
+                }
             }
 
             // 7. Periodic pointer + frontmost app state every 500 ms
@@ -904,8 +1231,7 @@ pub fn run_daemon(a: &Args) -> Result<(), String> {
 mod tests {
     use super::*;
     use freefall_client_core::protocol::{
-        ConfirmRequest, ErrorEvent, InkDraw, LabelUpdated, LiveActivity, LiveState, LiveTranscript,
-        Say,
+        ConfirmRequest, ErrorEvent, InkDraw, LabelUpdated, LiveActivity, LiveState, LiveTranscript, Say,
     };
     use std::sync::Mutex;
 
@@ -930,7 +1256,10 @@ mod tests {
         let mut mic: Option<WinMic> = None;
         let mut confirm: Option<String> = None;
 
-        let mapping = Some(Mapping { region: [0.0, 0.0, 2560.0, 1440.0], frame: [1280, 720] });
+        let mapping = Some(Mapping {
+            region: [0.0, 0.0, 2560.0, 1440.0],
+            frame: [1280, 720],
+        });
 
         apply_brain_event(
             BrainEvent::LiveState(LiveState {
@@ -996,7 +1325,10 @@ mod tests {
         );
 
         apply_brain_event(
-            BrainEvent::InkDraw(InkDraw { shape: "clear".into(), ..Default::default() }),
+            BrainEvent::InkDraw(InkDraw {
+                shape: "clear".into(),
+                ..Default::default()
+            }),
             &hud,
             ConfirmPolicy::Interactive,
             mapping,
@@ -1018,7 +1350,10 @@ mod tests {
         );
 
         apply_brain_event(
-            BrainEvent::Label(LabelUpdated { label: "Working".into(), detail: None }),
+            BrainEvent::Label(LabelUpdated {
+                label: "Working".into(),
+                detail: None,
+            }),
             &hud,
             ConfirmPolicy::Interactive,
             mapping,
@@ -1044,7 +1379,7 @@ mod tests {
             &mut confirm,
         );
 
-        apply_brain_event(
+        let err_out = apply_brain_event(
             BrainEvent::Error(ErrorEvent {
                 code: "audio".into(),
                 message: "falha".into(),
@@ -1057,6 +1392,7 @@ mod tests {
             &mut mic,
             &mut confirm,
         );
+        assert!(err_out.transient_error);
 
         let updates = hud.updates.lock().unwrap();
         assert!(updates.contains(&HudUpdate::LiveActive(true)));
@@ -1087,5 +1423,61 @@ mod tests {
         assert!(updates.contains(&HudUpdate::Say("Pronto".into())));
         assert!(updates.contains(&HudUpdate::Phase(HudPhase::Acting)));
         assert!(updates.contains(&HudUpdate::Phase(HudPhase::Error)));
+    }
+
+    #[test]
+    fn translates_draw_commands_into_answer_card_and_scaled_ink() {
+        let hud = RecordingHud::default();
+        let mapping = Some(Mapping {
+            region: [0.0, 0.0, 2560.0, 1440.0],
+            frame: [1280, 720],
+        });
+        apply_draw_command(
+            DrawCommand::Answer {
+                text: "Resposta escrita".into(),
+            },
+            &hud,
+            mapping,
+        );
+        apply_draw_command(
+            DrawCommand::Shape {
+                kind: "box".into(),
+                x: 100.0,
+                y: 50.0,
+                x2: None,
+                y2: None,
+                w: Some(80.0),
+                h: Some(40.0),
+                radius: None,
+                text: Some("Botão".into()),
+                color: Some("green".into()),
+                ttl_s: 6.0,
+            },
+            &hud,
+            mapping,
+        );
+        apply_draw_command(DrawCommand::Clear, &hud, mapping);
+        apply_draw_command(DrawCommand::Noop, &hud, mapping);
+
+        let updates = hud.updates.lock().unwrap();
+        assert_eq!(updates[0], HudUpdate::AnswerShow("Resposta escrita".into()));
+        assert_eq!(
+            updates[1],
+            HudUpdate::InkAdd(InkDrawItem {
+                kind: "box".into(),
+                x: 200.0,
+                y: 100.0,
+                x2: None,
+                y2: None,
+                w: Some(160.0),
+                h: Some(80.0),
+                radius: None,
+                text: Some("Botão".into()),
+                color: Some("green".into()),
+                ttl_s: 6.0,
+            })
+        );
+        assert_eq!(updates[2], HudUpdate::InkClear);
+        assert_eq!(updates.len(), 3);
     }
 }

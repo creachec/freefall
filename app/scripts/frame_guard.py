@@ -3,6 +3,7 @@ than the target app. Needs PYTHONPATH=src (Pillow).
 
     python app/scripts/frame_guard.py "X Y" "X Y" ...   # element centers (frame px) inside the app
 """
+
 import base64
 import sys
 from pathlib import Path

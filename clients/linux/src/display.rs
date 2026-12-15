@@ -63,12 +63,21 @@ mod tests {
 
     #[test]
     fn detects_the_session() {
-        assert_eq!(detect(&env(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")])), DisplayServer::Wayland);
-        assert_eq!(detect(&env(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")])), DisplayServer::Wayland);
+        assert_eq!(
+            detect(&env(&[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")])),
+            DisplayServer::Wayland
+        );
+        assert_eq!(
+            detect(&env(&[("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")])),
+            DisplayServer::Wayland
+        );
         assert_eq!(detect(&env(&[("DISPLAY", ":0")])), DisplayServer::X11);
         assert_eq!(detect(&env(&[("XDG_SESSION_TYPE", "x11")])), DisplayServer::X11);
         assert_eq!(detect(&env(&[("DISPLAY", "")])), DisplayServer::None);
         assert_eq!(plan(DisplayServer::None), None);
-        assert_eq!(plan(DisplayServer::Wayland).unwrap().capture_private, "portal-screencast-window");
+        assert_eq!(
+            plan(DisplayServer::Wayland).unwrap().capture_private,
+            "portal-screencast-window"
+        );
     }
 }

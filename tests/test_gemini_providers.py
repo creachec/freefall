@@ -2,6 +2,7 @@
 
 All HTTP and WebSocket traffic is mocked; no network access is used.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -204,7 +205,12 @@ def test_grid_denormalize_points_and_bounds():
         (
             "type",
             {"x": 500, "y": 100, "text": "Freefall", "clear_before_typing": True},
-            ["click 640 80", "press ctrl+a" if sys.platform == "win32" else "press cmd+a", "press delete", 'type "Freefall"'],
+            [
+                "click 640 80",
+                "press ctrl+a" if sys.platform == "win32" else "press cmd+a",
+                "press delete",
+                'type "Freefall"',
+            ],
         ),
         ("press_key", {"key": "Enter"}, ["press return"]),
         ("press_key", {"key": "BackSpace"}, ["press backspace" if sys.platform == "win32" else "press delete"]),
@@ -563,9 +569,7 @@ def test_live_stream_audio_frames_rate_limit_and_transcription():
             # Verify auth header and URL hygiene.
             connect_url = mock_connect.call_args.args[0]
             assert "live-secret-key" not in connect_url
-            assert mock_connect.call_args.kwargs["additional_headers"] == {
-                "x-goog-api-key": "live-secret-key"
-            }
+            assert mock_connect.call_args.kwargs["additional_headers"] == {"x-goog-api-key": "live-secret-key"}
         return provider, out
 
     provider, out = asyncio.run(_run())
@@ -727,7 +731,11 @@ def test_computer_use_thinking_defaults_and_400_retry():
 
     class SSEStream(httpx.AsyncByteStream):
         async def __aiter__(self):
-            ev = {"candidates": [{"content": {"parts": [{"functionCall": {"name": "click", "args": {"x": 500, "y": 500}}}]}}]}
+            ev = {
+                "candidates": [
+                    {"content": {"parts": [{"functionCall": {"name": "click", "args": {"x": 500, "y": 500}}}]}}
+                ]
+            }
             yield f"data: {json.dumps(ev)}\n\n".encode("utf-8")
 
     def handle(request: httpx.Request) -> httpx.Response:

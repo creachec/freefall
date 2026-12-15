@@ -170,6 +170,36 @@ import Testing
         b.stop()
     }
 
+    @Test(.enabled(if: BrainProcessTests.hasVenv)) func voiceSettingsReachTheBrainAndRestartIt() throws {
+        let b = repoBrain("voice")
+        let port = freePort()
+        let url = "ws://127.0.0.1:\(port)/v1/session"
+        func go(_ v: BrainLaunch.Voice) -> BrainProcess.Outcome {
+            let lock = NSLock()
+            var out: BrainProcess.Outcome?
+            b.ensure(brainURL: url, providerSpec: "fake:demo", arguments: v.serveArguments, keys: { [:] }) { o in
+                lock.withLock { out = o }
+            }
+            let deadline = Date().addingTimeInterval(30)
+            while lock.withLock({ out }) == nil, Date() < deadline {
+                if Thread.isMainThread { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) } else { Thread.sleep(forTimeInterval: 0.02) }
+            }
+            return lock.withLock { out } ?? .failed("timeout")
+        }
+        #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started, "log: \(b.logTail())")
+        let first = try #require(b.process?.processIdentifier)
+        let argv = arguments(of: first)
+        #expect(Array(argv.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"], "argv: \(argv)")
+        let log = b.logTail()
+        #expect(log.contains("audio stays on this Mac") && log.contains("Spanish"), "log: \(log)")
+        #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started)
+        #expect(b.process?.processIdentifier == first, "same settings, same brain")
+        #expect(go(BrainLaunch.Voice(local: false, language: "es")) == .started)
+        #expect(b.process?.processIdentifier != first, "a voice change restarts the brain")
+        #expect(b.args == ["--stt-language", "es"])
+        b.stop()
+    }
+
     @Test(.enabled(if: BrainProcessTests.hasVenv)) func brainExitsWhenTheAppGoesAway() throws {
         let b = repoBrain("orphan")
         let port = freePort()

@@ -27,13 +27,15 @@ import Testing
     }
 
     @Test func inkLines() {
-        #expect(cmd("circle 40 18 12") == .circle(x: 40, y: 18, r: 12))
-        #expect(cmd("arrow 10 80 40 18") == .arrow(x1: 10, y1: 80, x2: 40, y2: 18))
-        #expect(cmd("highlight 4 10 80 16") == .highlight(x: 4, y: 10, w: 80, h: 16))
+        let circle = Command.draw(DrawSpec(shape: .circle, nums: [40, 18, 12]))
+        let arrow = Command.draw(DrawSpec(shape: .arrow, nums: [10, 80, 40, 18]))
+        #expect(cmd("circle 40 18 12") == circle)
+        #expect(cmd("arrow 10 80 40 18") == arrow)
+        #expect(cmd("highlight 4 10 80 16") == .draw(DrawSpec(shape: .highlight, nums: [4, 10, 80, 16])))
         #expect(cmd("clear") == .clearInk)
-        #expect(cmd("ink circle 40 18 12") == .circle(x: 40, y: 18, r: 12))
+        #expect(cmd("ink circle 40 18 12") == circle)
         #expect(cmd("ink clear") == .clearInk)
-        #expect(cmd("ink arrow 10 80 40 18") == .arrow(x1: 10, y1: 80, x2: 40, y2: 18))
+        #expect(cmd("ink arrow 10 80 40 18") == arrow)
         for prose in ["Circle the total in red", "clear the field first", "Highlight what matters", "Arrow keys move it"] {
             #expect(CommandParser.parse(prose, width: 128, height: 96) == nil, "\(prose)")
         }
@@ -65,8 +67,9 @@ import Testing
     @Test func showLinesPlanNoEvents() throws {
         var held = HeldState()
         let m = Mapping(shotW: 128, shotH: 96, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 128, heightPt: 96, scale: 1))
-        for c: Command in [.pointAt(x: 1, y: 1, label: ""), .pointElement(n: 1, label: ""), .circle(x: 5, y: 5, r: 3),
-                           .arrow(x1: 1, y1: 1, x2: 9, y2: 9), .highlight(x: 1, y: 1, w: 5, h: 5), .clearInk] {
+        for c: Command in [.pointAt(x: 1, y: 1, label: ""), .pointElement(n: 1, label: ""), .draw(DrawSpec(shape: .circle, nums: [5, 5, 3])),
+                           .draw(DrawSpec(shape: .arrow, nums: [1, 1, 9, 9])), .draw(DrawSpec(shape: .highlight, nums: [1, 1, 5, 5])),
+                           .draw(DrawSpec(shape: .pen, nums: [1, 1, 5, 5])), .draw(DrawSpec(shape: .answer, text: "x")), .clearInk] {
             #expect(try EventPlanner.plan(c, mapping: m, held: &held).isEmpty)
         }
     }

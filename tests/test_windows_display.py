@@ -1,4 +1,5 @@
 """Windows display/capture/doctor selection. Skipped on other platforms."""
+
 from __future__ import annotations
 
 import sys

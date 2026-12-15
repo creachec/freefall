@@ -14,7 +14,9 @@ import FreefallCore
 //   freefall-client read --app NAME --id IDENT                        element value or title
 //   freefall-client elements --app NAME [--mode ...] [LINE...]        the element table; run `press #N` lines on it
 //   freefall-client overlay-demo [--seconds N] [--state all|...]      show the overlay states
+//   freefall-client draw-shots --fixture PNG [--fixture-dark PNG] --out DIR   render every drawing offscreen
 //   freefall-client doctor                                            permissions and displays
+//   freefall-client update check|install|brain|rollback --app APP [--profile DIR] [--python PY]   built-in updates, no UI
 
 struct Args {
     var positional: [String] = []
@@ -63,7 +65,9 @@ usage: freefall-client <command> [options]
   read          print an element's value
   elements      print the element table the client sends; act on it by id
   overlay-demo  show the overlay states (companion, bubble, pill, ink)
-  doctor        check permissions and displays
+  draw-shots    render every drawing over FixtureApp offscreen (PNG files)
+  doctor       check permissions and displays
+  update       check, download, install or roll back an update
 """
 
 var argv = Array(CommandLine.arguments.dropFirst())
@@ -121,6 +125,10 @@ case "connect":
     Connect.run(args)
 case "overlay-demo":
     OverlayDemo.run(args)
+case "draw-shots":
+    DrawShotsCommand.run(args)
+case "update":
+    UpdateCommand.run(args)
 case "-h", "--help", "help":
     print(usage)
 default:

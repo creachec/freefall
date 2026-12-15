@@ -65,7 +65,5 @@ def test_answers_rejects_malformed_rows_with_value_error(rows):
 
 
 def test_answers_keeps_a_valid_answer():
-    (answer,) = answers(
-        [Q], [{"name": "done", "type": "predicate", "probability": 0.25}], "fixture", 0.0
-    )
+    (answer,) = answers([Q], [{"name": "done", "type": "predicate", "probability": 0.25}], "fixture", 0.0)
     assert answer.probability == 0.25

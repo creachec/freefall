@@ -30,17 +30,13 @@ class OpenAIResponses:
     supports_images = True
     supports_audio_in = False
 
-    def __init__(
-        self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"
-    ):
+    def __init__(self, model="gpt-6-luna", *, api_key=None, base_url="https://api.openai.com/v1"):
         self.model = model
         self.name = f"openai:{model}"
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
-    async def stream(
-        self, messages: list[Message], *, images=(), tools=(), max_tokens=800
-    ):
+    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
         self.timing = StreamTiming()
         body = {
             "model": self.model,

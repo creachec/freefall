@@ -138,9 +138,7 @@ class _WindowsControl:
 
 async def _start_windows_control(hub, path):
     token = secrets.token_hex(32)
-    server = await asyncio.start_server(
-        lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10
-    )
+    server = await asyncio.start_server(lambda r, w: hub.control(r, w, token=token), "127.0.0.1", 0, limit=256 << 10)
     path = Path(path)
     tmp = None
     try:

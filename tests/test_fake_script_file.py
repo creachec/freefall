@@ -4,6 +4,7 @@ A wrong path or a non-UTF-8 file used to escape as a raw OSError /
 UnicodeDecodeError traceback from inside provider construction; the variable
 is what the operator sets, so the error must name it.
 """
+
 import pytest
 
 from freefall.providers.fake import create

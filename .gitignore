@@ -7,6 +7,8 @@ __pycache__/
 *.log
 runs/
 .scratch/
+.tools/
+clients/windows/packaging/out/
 .DS_Store
 *.egg-info/
 build/

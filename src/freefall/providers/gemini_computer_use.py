@@ -8,6 +8,7 @@ Freefall line commands as each action arrives.
 Unknown or unsupported actions (and blocked/unconfirmed safety decisions)
 become `say "..."` lines and are never silently dropped.
 """
+
 from __future__ import annotations
 
 import math
@@ -125,7 +126,9 @@ def normalize_gemini_key(raw: str) -> str | None:
     return command_key(key) if key is not None else None
 
 
-def _extract_xy(args: Mapping[str, Any], width: int, height: int, x_key: str = "x", y_key: str = "y") -> tuple[int, int] | None:
+def _extract_xy(
+    args: Mapping[str, Any], width: int, height: int, x_key: str = "x", y_key: str = "y"
+) -> tuple[int, int] | None:
     if x_key not in args or y_key not in args:
         return None
     try:
@@ -473,17 +476,20 @@ class GeminiComputerUseProvider:
             text_buffer: list[str] = []
             yielded = False
 
-            def flush_text_buffer() -> str | None:
-                if not text_buffer:
+            # This attempt's buffer, bound here: each retry gets a new one.
+            def flush_text_buffer(buf: list[str] = text_buffer) -> str | None:
+                if not buf:
                     return None
-                combined = "".join(text_buffer).strip()
-                text_buffer.clear()
+                combined = "".join(buf).strip()
+                buf.clear()
                 if not combined:
                     return None
                 return format_say(combined) + "\n"
 
             try:
-                async for event in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
+                async for event in sse_json(
+                    url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
+                ):
                     if "error" in event:
                         status = event["error"].get("status") or event["error"].get("code") or "unknown"
                         raise ProviderError(f"Gemini Computer Use error: {status}")

@@ -5,6 +5,7 @@
     .\scripts\run-windows.ps1 -Command voice -AllowDrive
     .\scripts\run-windows.ps1 -Command voice -Mode guide
     .\scripts\run-windows.ps1 -Command voice -Mode dry-run
+    .\scripts\run-windows.ps1 -Command voice -AllowDrive -Tts system
     .\scripts\run-windows.ps1 -Command daemon -Mode drive -AllowDrive
     .\scripts\run-windows.ps1 -Command brain
     .\scripts\run-windows.ps1 -Command mcp
@@ -24,7 +25,8 @@ param(
     [string]$Out = "frame.jpg",
     [int]$FrameIntervalMs = 80,
     [ValidateSet("system", "off")]
-    [string]$Tts = "system",
+    [string]$Tts = "off",
+    [switch]$ReuseBrain,
     [switch]$NoHud,
     [switch]$Fake,
     [int]$Port = 8765
@@ -66,10 +68,41 @@ function Test-BrainReady([int]$BrainPort) {
     return $false
 }
 
+function Stop-StaleBrainOnPort([int]$BrainPort) {
+    $stoppedAny = $false
+    try {
+        $conns = Get-NetTCPConnection -LocalPort $BrainPort -State Listen -ErrorAction SilentlyContinue
+        $pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique
+        foreach ($procId in $pids) {
+            if (-not $procId -or $procId -le 0) { continue }
+            $info = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
+            $cmd = if ($info) { "$($info.Name) $($info.CommandLine)" } else { "" }
+            if ($cmd -match "freefall" -and ($cmd -match "serve" -or $cmd -match "freefall\.exe")) {
+                Write-Host "Encerrando cérebro antigo na porta $BrainPort (PID $procId)..." -ForegroundColor Yellow
+                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+                $stoppedAny = $true
+            }
+        }
+    } catch {}
+
+    if ($stoppedAny) {
+        $deadline = (Get-Date).AddSeconds(3)
+        while ((Get-Date) -lt $deadline -and (Test-BrainReady $BrainPort)) {
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 function Start-BrainIfNeeded {
     if (Test-BrainReady $Port) {
-        Write-Host "Cérebro já ativo em 127.0.0.1:$Port" -ForegroundColor DarkCyan
-        return $null
+        if ($ReuseBrain) {
+            Write-Host "Reutilizando cérebro já ativo em 127.0.0.1:$Port (-ReuseBrain)." -ForegroundColor DarkCyan
+            return $null
+        }
+        Stop-StaleBrainOnPort $Port
+        if (Test-BrainReady $Port) {
+            throw "A porta $Port ainda está em uso por outro processo. Passe -ReuseBrain para reutilizar ou escolha outro -Port."
+        }
     }
     $logDir = Join-Path $env:USERPROFILE ".freefall"
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -156,7 +189,7 @@ switch ($Command) {
             if ($Private) { $argsList += @("--private", $Private) }
             if ($NoHud) { $argsList += "--no-hud" }
             if ($Fake) { $argsList += "--fake" }
-            Write-Host "Freefall Voz ativo ($effectiveMode). Atalhos: Ctrl+Shift+Space (Live) | Ctrl+Space (Segurar e Falar) | Ctrl+Alt+Space (Texto) | Esc x2 (Parar)." -ForegroundColor Green
+            Write-Host "Freefall Voz ativo ($effectiveMode, respostas na tela, TTS=$Tts). Atalhos: Ctrl+Shift+Space (Live) | Ctrl+Space (Segurar e Falar) | Ctrl+Alt+Space (Texto) | Esc x2 (Parar)." -ForegroundColor Green
             & $bin @argsList
         } finally {
             if ($brainProc -and -not $brainProc.HasExited) {

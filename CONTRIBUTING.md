@@ -22,6 +22,34 @@ py -3.12 -m venv .venv
 
 Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
 
+## The merge gate: `make ci`
+
+Nothing merges unless `make ci` passes. CI runs the same targets, one job per
+part, on every pull request (macOS and Linux; Windows runs the same pytest and
+cargo commands). It stops at the first problem:
+
+| Part | Target | What it checks |
+| --- | --- | --- |
+| Lint | `make ci-lint` | `ruff check`, `ruff format --check`, `cargo fmt --check`; mypy prints its error count (report only for now) |
+| Schema | `make ci-schema` | the protocol schema is valid, its examples validate, the brain's frames match it |
+| Python | `make ci-python` | every test, with line coverage at or above the floor in the Makefile (macOS) |
+| Rust | `make ci-rust` | `cargo clippy -D warnings` (also for the Windows backends), every client test |
+| Swift | `make ci-swift` | `swift build` and `swift test` (macOS only) |
+| Security | `make ci-security` | gitleaks on the full history; pip-audit on every pin and lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan |
+
+`make fmt` formats Python and Rust and applies the safe lint fixes. The tools
+are pinned and checksum-verified into `.tools/` by `scripts/ci/tools.sh`
+(`make tools`); Rust is the pinned toolchain from rustup (`rustup toolchain
+install 1.98.1 --component clippy,rustfmt` and `rustup target add
+x86_64-pc-windows-msvc --toolchain 1.98.1`).
+
+Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
+every action pinned by full commit SHA, a read-only token by default, a
+timeout on every job, no `continue-on-error`. A test that cannot pass on
+Windows yet is skipped by name in `tests/conftest.py` with its reason and
+issue, never the whole job.
+
+
 ## Rules
 
 1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
@@ -52,4 +80,4 @@ technology choice and the first tasks per OS: `clients/MONOREPO.md`.
 
 ## Style
 
-Python 3.11+, type hints, small modules, plain docstrings that say why. Run `pytest` before sending a change.
+Python 3.11+, type hints, small modules, plain docstrings that say why. Run `make ci` before sending a change.

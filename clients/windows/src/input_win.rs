@@ -264,14 +264,26 @@ impl Input for WinInput {
         Ok("sendinput")
     }
 
-    fn release_all(&mut self) -> Vec<String> {
+    fn held(&self) -> Vec<String> {
+        self.held_keys
+            .iter()
+            .map(|(name, _, _)| name.clone())
+            .chain(self.held_buttons.iter().map(|b| match b {
+                Button::Left => "mouse_left".into(),
+                Button::Right => "mouse_right".into(),
+                Button::Middle => "mouse_middle".into(),
+            }))
+            .collect()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
         let mut released = Vec::new();
         let mut batch = Vec::new();
         for btn in self.held_buttons.drain(..).rev() {
             let (name, flag) = match btn {
-                Button::Left => ("mouse:left", MOUSEEVENTF_LEFTUP),
-                Button::Right => ("mouse:right", MOUSEEVENTF_RIGHTUP),
-                Button::Middle => ("mouse:middle", MOUSEEVENTF_MIDDLEUP),
+                Button::Left => ("mouse_left", MOUSEEVENTF_LEFTUP),
+                Button::Right => ("mouse_right", MOUSEEVENTF_RIGHTUP),
+                Button::Middle => ("mouse_middle", MOUSEEVENTF_MIDDLEUP),
             };
             released.push(name.into());
             batch.push(INPUT {
@@ -307,7 +319,7 @@ impl Input for WinInput {
         if !batch.is_empty() {
             let _ = Self::dispatch(&batch);
         }
-        released
+        Ok(released)
     }
 
     fn open(&mut self, target: &str, mode: Mode) -> Result<&'static str, String> {
@@ -366,7 +378,7 @@ mod tests {
             .post(&[PlannedEvent::MouseMove { x: 10.0, y: 10.0 }], Mode::Background, None)
             .unwrap_err();
         assert!(err.contains("UI Automation") && err.contains("--allow-drive"), "{err}");
-        assert!(input.release_all().is_empty());
+        assert!(input.release_all().unwrap().is_empty());
     }
 
     #[test]

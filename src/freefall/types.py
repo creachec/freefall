@@ -2,6 +2,7 @@
 
 Kept dependency-free so every module (and every provider adapter) can import it.
 """
+
 from __future__ import annotations
 
 import base64

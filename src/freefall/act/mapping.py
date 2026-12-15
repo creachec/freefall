@@ -7,6 +7,7 @@ Retina is handled by mapping to points, never backing pixels. No Y flip is
 needed because Quartz global space is already top-left based (AppKit's
 NSScreen space is the bottom-left one).
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

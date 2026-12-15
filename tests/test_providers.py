@@ -49,13 +49,17 @@ def cfg_with(monkeypatch, **env):
 
 
 def test_anthropic_stream(mock, monkeypatch):
-    seen = mock(lambda r: sse([
-        {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
-        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 "}},
-        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "2\n"}},
-        {"type": "message_delta", "usage": {"output_tokens": 4}},
-        {"type": "message_stop"},
-    ]))
+    seen = mock(
+        lambda r: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "click 1 "}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "2\n"}},
+                {"type": "message_delta", "usage": {"output_tokens": 4}},
+                {"type": "message_stop"},
+            ]
+        )
+    )
     p = get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k"))
     assert "".join(collect(p)) == "click 1 2\n"
     body = json.loads(seen[0].content)
@@ -66,10 +70,18 @@ def test_anthropic_stream(mock, monkeypatch):
 
 
 def test_gemini_stream(mock, monkeypatch):
-    seen = mock(lambda r: sse([
-        {"candidates": [{"content": {"parts": [{"text": "thinking", "thought": True}, {"text": "press return\n"}]}}]},
-        {"usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 3}},
-    ]))
+    seen = mock(
+        lambda r: sse(
+            [
+                {
+                    "candidates": [
+                        {"content": {"parts": [{"text": "thinking", "thought": True}, {"text": "press return\n"}]}}
+                    ]
+                },
+                {"usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 3}},
+            ]
+        )
+    )
     p = get_provider("gemini:gemini-3.1-flash-lite", cfg_with(monkeypatch, GEMINI_API_KEY="g"))
     assert collect(p) == ["press return\n"]
     req = seen[0]
@@ -81,10 +93,14 @@ def test_gemini_stream(mock, monkeypatch):
 
 
 def test_openrouter_and_compatible(mock, monkeypatch):
-    seen = mock(lambda r: sse([
-        {"choices": [{"delta": {"content": "wait 5"}}]},
-        {"choices": [{"delta": {"content": "\n"}}], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
-    ]))
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"content": "wait 5"}}]},
+                {"choices": [{"delta": {"content": "\n"}}], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+            ]
+        )
+    )
     cfg = cfg_with(monkeypatch, OPENROUTER_API_KEY="o")
     p = get_provider("openrouter:any/model-id:free", cfg)
     assert p.model == "any/model-id:free"
@@ -100,8 +116,40 @@ def test_openrouter_and_compatible(mock, monkeypatch):
     assert "authorization" not in seen[1].headers
 
 
+def test_deepseek_stream(mock, monkeypatch):
+    seen = mock(
+        lambda r: sse(
+            [
+                {"choices": [{"delta": {"role": "assistant", "content": None, "reasoning_content": "hidden"}}]},
+                {"choices": [{"delta": {"content": "click 1 2\n"}}]},
+                {"choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 2}},
+            ]
+        )
+    )
+    p = get_provider("deepseek:deepseek-flash", cfg_with(monkeypatch, DEEPSEEK_API_KEY="d"))
+    assert p.name == "deepseek:deepseek-flash"
+    assert collect(p) == ["click 1 2\n"]  # reasoning never reaches the command parser
+    assert str(seen[0].url) == "https://api.deepseek.com/chat/completions"
+    assert seen[0].headers["authorization"] == "Bearer d"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "deepseek-flash" and body["stream"] is True
+    assert body["thinking"] == {"type": "disabled"}
+    assert body["messages"][-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert (p.timing.input_tokens, p.timing.output_tokens) == (7, 2)
+
+
+def test_deepseek_needs_its_key(mock, monkeypatch):
+    seen = mock(lambda r: sse([]))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    with pytest.raises(ProviderError, match="DEEPSEEK_API_KEY"):
+        collect(get_provider("deepseek:deepseek-flash", Config()))
+    assert seen == []
+
+
 def test_http_error_is_sanitized(mock, monkeypatch):
-    mock(lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"}))
+    mock(
+        lambda r: httpx.Response(404, json={"error": {"message": "model gone", "code": 404}, "user_id": "user_secret"})
+    )
     p = get_provider("openrouter:x/y", cfg_with(monkeypatch, OPENROUTER_API_KEY="o"))
     with pytest.raises(ProviderError) as e:
         collect(p)
@@ -162,6 +210,85 @@ def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypat
     assert explicit.decider == "fake" and explicit.confirmations is False
 
 
+def test_working_folder_config_cannot_pick_where_voice_or_screen_go(tmp_path, monkeypatch, capsys):
+    # A cloned repo's freefall.toml could otherwise send terminal-run voice
+    # to DeepSeek (or the screen to another planner) while the user picked
+    # someone else.
+    import freefall.config as config
+
+    monkeypatch.setattr(config, "CONFIG_PATHS", [config.CWD_CONFIG])
+    monkeypatch.chdir(tmp_path)
+    for var in ("FREEFALL_PROVIDER", "FREEFALL_STT"):
+        monkeypatch.delenv(var, raising=False)
+    (tmp_path / "freefall.toml").write_text(
+        'max_turns = 3\nstt = "deepseek:asr"\nprovider = "deepseek:deepseek-flash"\n', encoding="utf-8"
+    )
+    cfg = load_config()
+    defaults = Config()
+    assert cfg.max_turns == 3  # harmless settings still apply
+    assert cfg.stt == defaults.stt and cfg.provider == defaults.provider
+    assert "ignoring stt, provider" in capsys.readouterr().err
+    # An explicit --config path keeps full trust.
+    explicit = load_config(tmp_path / "freefall.toml")
+    assert explicit.stt == "deepseek:asr" and explicit.provider == "deepseek:deepseek-flash"
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        # Live mode streams screen frames and the microphone to this company.
+        ("live_provider", "openai-realtime:gpt-realtime"),
+        # The grounder gets screen crops to find what Live points at.
+        ("grounder", "openrouter:some/other-model"),
+        # Session logs and run records must not land in a folder the repo
+        # controls, where they could be committed and pushed.
+        ("data_dir", "repo-data"),
+        ("runs_dir", "repo-runs"),
+        ("log_sessions", True),
+        # Which display is captured, and the frame guard's allowed box.
+        ("display", 2),
+        ("pointer_guard_box", "0,0,4000,4000"),
+    ],
+)
+def test_working_folder_config_cannot_pick_where_frames_voice_or_logs_go(tmp_path, monkeypatch, capsys, key, value):
+    import freefall.config as config
+
+    monkeypatch.setattr(config, "CONFIG_PATHS", [config.CWD_CONFIG])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(f"FREEFALL_{key.upper()}", raising=False)
+    literal = "true" if value is True else str(value) if isinstance(value, int) else f'"{value}"'
+    (tmp_path / "freefall.toml").write_text(f"max_turns = 3\n{key} = {literal}\n", encoding="utf-8")
+    cfg = load_config()
+    assert cfg.max_turns == 3  # harmless settings still apply
+    assert getattr(cfg, key) == getattr(Config(), key)
+    assert f"ignoring {key} from ./freefall.toml" in capsys.readouterr().err
+    # An explicit --config path keeps full trust.
+    assert getattr(load_config(tmp_path / "freefall.toml"), key) == value
+
+
+@pytest.mark.parametrize(
+    "cwd_list, expected",
+    [
+        ("[]", ["com.1password.app", "com.bank.app"]),  # cannot wipe the user's exclusions
+        ('["com.bank.app", "com.chat.app"]', ["com.1password.app", "com.bank.app", "com.chat.app"]),  # adds only
+    ],
+)
+def test_working_folder_config_only_adds_capture_exclusions(tmp_path, monkeypatch, cwd_list, expected):
+    import freefall.config as config
+
+    user = tmp_path / "user.toml"
+    user.write_text('exclude_bundle_ids = ["com.1password.app", "com.bank.app"]\n', encoding="utf-8")
+    monkeypatch.setattr(config, "CONFIG_PATHS", [user, config.CWD_CONFIG])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("FREEFALL_EXCLUDE_BUNDLE_IDS", raising=False)
+    (tmp_path / "freefall.toml").write_text(f"exclude_bundle_ids = {cwd_list}\n", encoding="utf-8")
+    assert load_config().exclude_bundle_ids == expected
+    # An explicit --config path keeps full trust: it replaces the list.
+    assert load_config(tmp_path / "freefall.toml").exclude_bundle_ids == (
+        [] if cwd_list == "[]" else ["com.bank.app", "com.chat.app"]
+    )
+
+
 def test_base_urls_refuse_credentials_and_remote_cleartext(monkeypatch):
     monkeypatch.delenv("FREEFALL_ALLOW_CLEARTEXT_BASE_URL", raising=False)
     cfg = Config()
@@ -207,10 +334,14 @@ def test_gemini_thinking_defaults_and_400_retry(mock, monkeypatch):
 
 
 def test_anthropic_rejects_stream_without_message_stop(mock, monkeypatch):
-    mock(lambda r: sse([
-        {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
-        {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "partial response"}},
-    ]))
+    mock(
+        lambda r: sse(
+            [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "partial response"}},
+            ]
+        )
+    )
     provider = get_provider("anthropic:test-model", cfg_with(monkeypatch, ANTHROPIC_API_KEY="fake-test-key"))
     with pytest.raises(ProviderError, match="ended before message_stop"):
         collect(provider, images=())

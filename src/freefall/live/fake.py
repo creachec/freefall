@@ -10,6 +10,7 @@ must come from a real backend.
 Spec: `fake:fixture` (the FixtureApp request: search for Jev, then open the
 second result) or `fake:<anything>` with a script passed in code.
 """
+
 from __future__ import annotations
 
 import asyncio

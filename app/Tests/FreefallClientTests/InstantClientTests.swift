@@ -48,6 +48,71 @@ import Testing
         #expect(opens.calls.count == 2)
     }
 
+    /// Background mode stopped on step 1 with `no_target_app`: `open "Safari"`
+    /// opened it without bringing it forward, and the next key had nowhere to
+    /// go. The app just opened now receives keys and typing.
+    @Test func afterABackgroundOpenKeysGoToThatApp() {
+        let opens = Opens()
+        let e = executor(.background, opens: opens)
+        e.runningPID = { $0 == "/Applications/Safari.app" ? 4242 : nil }
+        #expect(e.lastPID == nil)
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok)
+        #expect(e.lastPID == 4242 && e.targetPID(at: nil) == 4242)
+        // A folder opens in Finder and names no app to type into.
+        #expect(e.execute(.open(target: "downloads"), mapping: nil).ok)
+        #expect(e.lastPID == 4242)
+        // An app that is not running yet (still launching) changes nothing.
+        e.runningPID = { _ in nil }
+        #expect(e.execute(.open(target: "Safari"), mapping: nil).ok && e.lastPID == 4242)
+        // Dry-run and drive never retarget this way.
+        for mode in [InputMode.dryRun, .drive] {
+            let other = executor(mode, opens: opens)
+            other.runningPID = { _ in 4242 }
+            #expect(other.execute(.open(target: "Safari"), mapping: nil).ok && other.lastPID == nil)
+        }
+    }
+
+    /// Demo parity: "take a screenshot of just the board, now paste that under
+    /// the poem". `copy X Y W H` puts the picture the brain cut from the frame
+    /// on the clipboard; nothing else is posted.
+    @Test func copyPutsThePictureOnTheClipboardOnlyWhenActing() {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])
+        #expect(CommandParser.parse("copy 10 20 300 200", width: 1280, height: 800)?.command == .copyRegion(x: 10, y: 20, w: 300, h: 200))
+        for bad in ["copy 10 20 4 200", "copy 10 20", "copy 5000 20 300 200"] {
+            #expect(CommandParser.parse(bad, width: 1280, height: 800)?.command == nil, "\(bad)")
+        }
+        let cmd = Command.copyRegion(x: 10, y: 20, w: 300, h: 200)
+        #expect(cmd.isMutating && !cmd.isGuideSafe && !cmd.isShow && cmd.point == nil)
+        for mode in InputMode.allCases {
+            let e = Executor(mode: mode, targetApp: nil)
+            var written: [Data] = []
+            e.writeClipboard = { written.append($0); return true }
+            let out = e.copyPicture(png)
+            switch mode {
+            case .guide:
+                #expect(!out.ok && out.error == Executor.guideRefusal && written.isEmpty)
+            case .dryRun:
+                #expect(out.ok && out.via == "dry-run" && written.isEmpty)
+            case .background, .drive:
+                #expect(out.ok && out.via == "clipboard" && written == [png])
+            }
+            #expect(e.postedCount == 0)
+            // No picture, or something that is not a PNG, never touches the clipboard.
+            if mode != .guide {
+                #expect(e.copyPicture(nil).error == "bad_command: copy came without a picture")
+                #expect(e.copyPicture(Data("<html>".utf8)).error == "bad_command: copy came without a picture")
+                #expect(e.execute(cmd, mapping: nil).ok == false)
+            }
+            #expect(written.count <= 1)
+        }
+        let failing = Executor(mode: .background, targetApp: nil)
+        failing.writeClipboard = { _ in false }
+        #expect(failing.copyPicture(png).error == "copy_failed")
+        // The wire command carries the picture.
+        let wire = try? JSONDecoder().decode(WireCommand.self, from: Data(#"{"cmd_id":"c_1","line":"copy 1 2 30 40","image":{"png":"iVBORw0KGgo=","width":30,"height":40}}"#.utf8))
+        #expect(wire?.image?.png == "iVBORw0KGgo=" && wire?.image?.width == 30)
+    }
+
     @Test func aTargetAppSessionOpensOnlyItsTarget() {
         let opens = Opens()
         let e = executor(.drive, target: "FixtureApp", opens: opens)

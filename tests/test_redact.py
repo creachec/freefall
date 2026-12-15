@@ -3,6 +3,7 @@
 Every key here is synthetic. Bodies mimic gateways that echo the request back:
 JSON messages, plain-text bodies, query strings and auth headers.
 """
+
 import asyncio
 import json
 
@@ -55,8 +56,10 @@ def test_json_message_echoing_the_key_is_scrubbed(keys, mock):
 
 
 def test_plain_text_body_echoing_headers_and_query_is_scrubbed(keys, mock):
-    body = (f"502 Bad Gateway\nGET /v1/chat?key={GOOGLE_KEY}&alt=sse\n"
-            f"Authorization: Bearer {OR_KEY}\nx-api-key: {ODD_KEY}\n")
+    body = (
+        f"502 Bad Gateway\nGET /v1/chat?key={GOOGLE_KEY}&alt=sse\n"
+        f"Authorization: Bearer {OR_KEY}\nx-api-key: {ODD_KEY}\n"
+    )
     mock(lambda r: httpx.Response(502, content=body.encode(), headers={"content-type": "text/plain"}))
     msg = fail_with(get_provider("openrouter:x/y", Config()))
     for secret in (OR_KEY, ODD_KEY, GOOGLE_KEY):
@@ -85,10 +88,14 @@ def test_stream_error_event_is_scrubbed(keys, mock):
 
 
 def test_error_codes_survive(keys):
-    assert _http._safe_error_text(json.dumps({"error": {"message": "quota", "code": "rate_limited"}}).encode()) \
+    assert (
+        _http._safe_error_text(json.dumps({"error": {"message": "quota", "code": "rate_limited"}}).encode())
         == "rate_limited: quota"
-    assert _http._safe_error_text(b'[{"error": {"message": "model not found", "status": "NOT_FOUND"}}]') \
+    )
+    assert (
+        _http._safe_error_text(b'[{"error": {"message": "model not found", "status": "NOT_FOUND"}}]')
         == "NOT_FOUND: model not found"
+    )
 
 
 def test_redact_shapes_and_custom_key_env(monkeypatch):
@@ -121,11 +128,13 @@ def test_authorization_other_schemes_scrub_the_token_not_the_scheme(scheme):
 def test_jwt_is_scrubbed():
     # Synthetic three-segment shape, assembled at runtime (like the keys above)
     # so no literal token-shaped string sits in the source for secret scanners.
-    jwt = ".".join([
-        "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-        "eyJ" + "zdWIiOiJ0ZXN0LXN1YmplY3QifQ",
-        "dGVzdHNpZ25hdHVyZWR1bW15",
-    ])
+    jwt = ".".join(
+        [
+            "eyJ" + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+            "eyJ" + "zdWIiOiJ0ZXN0LXN1YmplY3QifQ",
+            "dGVzdHNpZ25hdHVyZWR1bW15",
+        ]
+    )
     out = redact(f"token rejected: {jwt} retry later")
     assert jwt not in out
     assert "token rejected:" in out and "retry later" in out

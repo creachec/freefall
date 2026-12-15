@@ -93,7 +93,7 @@ struct HistoryView: View {
                 HStack(spacing: 8) {
                     Button("Replay in Dry-run") {
                         state.mode = .dryRun
-                        state.ask(t.title)
+                        state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
                     Button("Copy log") {
                         let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")

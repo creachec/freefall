@@ -6,6 +6,7 @@ Audio and video go in through `realtimeInput`, function calls come back as
 context window compression (past the 2-minute audio+video cap) and session
 resumption (past the 10-minute socket cap and the 120 s idle close).
 """
+
 from __future__ import annotations
 
 import base64

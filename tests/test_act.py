@@ -73,10 +73,21 @@ def test_layout_shifted_and_option_punctuation():
     shift = MODIFIER_FLAGS["shift"]
     option = MODIFIER_FLAGS["option"]
     iso_map = {
-        (0, 0): "a", (6, 0): "z", (10, 0): "\\", (12, 0): "q", (24, 0): "ì",
-        (29, 0): "0", (30, 0): "+", (33, 0): "è", (43, 0): ",", (50, 0): "<",
-        (29, shift): "=", (43, shift): ";",
-        (10, option): "`", (30, option): "]", (33, option): "[",
+        (0, 0): "a",
+        (6, 0): "z",
+        (10, 0): "\\",
+        (12, 0): "q",
+        (24, 0): "ì",
+        (29, 0): "0",
+        (30, 0): "+",
+        (33, 0): "è",
+        (43, 0): ",",
+        (50, 0): "<",
+        (29, shift): "=",
+        (43, shift): ";",
+        (10, option): "`",
+        (30, option): "]",
+        (33, option): "[",
     }
 
     backend = QuartzBackend.__new__(QuartzBackend)
@@ -154,7 +165,12 @@ def test_click_double_and_buttons():
 def test_press_combo_flags_and_order():
     evs = plan("press cmd+shift+t")
     assert [(e.kind, e.key) for e in evs] == [
-        ("key_down", "cmd"), ("key_down", "shift"), ("key_down", "t"), ("key_up", "t"), ("key_up", "shift"), ("key_up", "cmd"),
+        ("key_down", "cmd"),
+        ("key_down", "shift"),
+        ("key_down", "t"),
+        ("key_up", "t"),
+        ("key_up", "shift"),
+        ("key_up", "cmd"),
     ]
     t_down = evs[2]
     assert t_down.flags == MODIFIER_FLAGS["cmd"] | MODIFIER_FLAGS["shift"]

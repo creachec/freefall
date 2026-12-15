@@ -23,7 +23,8 @@ def test_replay_shows_timings_before_an_incomplete_final_record(tmp_path, capsys
         log_lines(
             {"t": 0, "type": "session", "provider": "fake:offline"},
             {"t": 0.4, "type": "timing", **timing.to_dict()},
-        ).encode() + tail
+        ).encode()
+        + tail
     )
 
     assert main(["replay", str(path)]) == 1
@@ -56,9 +57,7 @@ def test_replay_reports_other_malformed_records_without_a_traceback(tmp_path, ca
 
 def test_replay_accepts_a_valid_final_record_without_newline(tmp_path, capsys):
     path = tmp_path / "complete.jsonl"
-    path.write_text(
-        '{"t":1,"type":"run_done","status":"done","summary":"complete"}', encoding="utf-8"
-    )
+    path.write_text('{"t":1,"type":"run_done","status":"done","summary":"complete"}', encoding="utf-8")
 
     assert main(["replay", str(path)]) == 0
     captured = capsys.readouterr()

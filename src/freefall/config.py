@@ -9,6 +9,7 @@ API keys are never stored in config. Config only names the environment
 variable that holds each key, so `secret-run exec --use NAME` style injection
 works without the key touching disk.
 """
+
 from __future__ import annotations
 
 import ipaddress
@@ -28,6 +29,8 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "anthropic": ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"],
     "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "openrouter": ["OPENROUTER_API_KEY"],
+    "deepseek": ["DEEPSEEK_API_KEY"],
+    "vercel": ["AI_GATEWAY_API_KEY"],
     "openai-compatible": ["OPENAI_COMPATIBLE_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
     "ws-stt": ["FREEFALL_WS_STT_KEY", "OPENAI_COMPATIBLE_API_KEY"],
@@ -43,6 +46,8 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "anthropic": "https://api.anthropic.com/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta",
     "openrouter": "https://openrouter.ai/api/v1",
+    "deepseek": "https://api.deepseek.com",
+    "vercel": "https://ai-gateway.vercel.sh/v1",
     "ollama": "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
     "vllm": "http://localhost:8000/v1",
@@ -50,6 +55,9 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     "deepgram": "https://api.deepgram.com/v1",
     "ws-stt": "http://localhost:8000/v1/audio/stream",
     "streaming-stt": "http://localhost:8000/v1/audio/stream",
+    # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
+    # audio/stt.py refuses any other host.
+    "whisper-local": "http://127.0.0.1:8178/v1",
 }
 
 FREEFALL_ENVS = {
@@ -65,15 +73,44 @@ CONFIG_PATHS = [
     CWD_CONFIG,
 ]
 # A config file in the working directory can ride along with a cloned repo.
-# It may not reroute API traffic or screen frames, pick which env vars are
+# It may not reroute API traffic, screen frames or voice (provider, stt,
+# live_provider, grounder, decider), pick which env vars are
 # read as keys, weaken the safety check, or choose a program to run (codex_bin).
 # The user config and an explicit --config path keep full trust; environment
 # variables still apply.
-CWD_CONFIG_UNTRUSTED = frozenset({
-    "base_urls", "keys", "key_envs", "decider", "risk_check", "risk_threshold", "risk_timeout_s",
-    "confirmations",
-    "pointer", "dexter_url", "dexter_allow_cleartext", "codex_bin", "claude_bin",
-})
+CWD_CONFIG_UNTRUSTED = frozenset(
+    {
+        "base_urls",
+        "keys",
+        "key_envs",
+        "decider",
+        "risk_check",
+        "risk_threshold",
+        "risk_timeout_s",
+        "confirmations",
+        "pointer",
+        "dexter_url",
+        "dexter_allow_cleartext",
+        "codex_bin",
+        "claude_bin",
+        # Where the screen and the voice go: a cloned repo must not pick
+        # another company than the one the user chose.
+        "provider",
+        "stt",
+        # Live mode streams screen frames and the microphone to live_provider,
+        # and sends screen crops to the grounder.
+        "live_provider",
+        "grounder",
+        # Session logs and run records: a cloned repo must not turn logging on
+        # or point it into a folder it controls, where it could be committed.
+        "data_dir",
+        "runs_dir",
+        "log_sessions",
+        # Which display is captured, and the frame guard's allowed box.
+        "display",
+        "pointer_guard_box",
+    }
+)
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -104,7 +141,8 @@ def check_base_url(vendor: str, url: str) -> None:
         raise ValueError(f"base URL for {vendor!r} must not contain credentials")
     if parts.scheme not in ("http", "https") or not host:
         raise ValueError(f"base URL for {vendor!r} must be an http:// or https:// URL")
-    if parts.scheme == "http" and not _is_loopback(host) and os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") != "1":
+    cleartext_ok = os.environ.get("FREEFALL_ALLOW_CLEARTEXT_BASE_URL") == "1"
+    if parts.scheme == "http" and not _is_loopback(host) and not cleartext_ok:
         raise ValueError(
             f"base URL for {vendor!r} uses cleartext http:// to {host!r}, which would send keys and screenshots "
             "unencrypted; use https://, an SSH tunnel to a local port, or set FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1"
@@ -162,8 +200,10 @@ class Config:
     dexter_allow_cleartext: bool = False
 
     # voice
-    stt: str = "openai:gpt-4o-mini-transcribe"
-    stt_language: str = ""  # optional ISO-639-1 / BCP-47 hint, e.g. "pt", "pt-BR", "en"
+    stt: str = "openai:gpt-4o-mini-transcribe"  # "whisper-local" / "local-whisper:small" keeps audio local
+    # Spoken language as an ISO 639-1 code ("es", "fr", "pt-BR" -> "pt"); ""
+    # = detect. Sent to the transcription call and named in the planner prompt.
+    stt_language: str = ""
     wake_word: str = ""  # optional wake word for LocalLiveAgent ("" = always-on hands-free)
     partial_every_s: float = 1.0
 
@@ -181,6 +221,11 @@ class Config:
 
     # Claude CLI plan (provider "claude-cli:"): runs the user's own `claude` CLI.
     claude_bin: str = ""
+
+    # Ollama: thinking is off by default so thinking models
+    # answer with command lines fast. [ollama] think = true keeps it on for
+    # every model; think = ["qwen3-vl:8b"] keeps it on for those models only.
+    ollama: dict[str, Any] = field(default_factory=dict)
 
     # storage
     runs_dir: str = "runs"
@@ -210,11 +255,24 @@ class Config:
         return None
 
     def base_url(self, vendor: str) -> str:
-        env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
-        url = (env or self.base_urls.get(vendor) or "").rstrip("/")
+        url = self.base_url_unchecked(vendor)
         if url:
             check_base_url(vendor, url)
         return url
+
+    def base_url_unchecked(self, vendor: str) -> str:
+        """The configured URL before check_base_url. Only for callers with a
+        stricter check of their own (whisper-local: loopback only, in
+        audio/stt.loopback_url)."""
+        env = os.environ.get(f"FREEFALL_{vendor.upper().replace('-', '_')}_BASE_URL")
+        return (env or self.base_urls.get(vendor) or "").rstrip("/")
+
+    def ollama_think(self, model: str) -> bool:
+        """True when config keeps Ollama thinking on for `model`."""
+        think = self.ollama.get("think", False)
+        if isinstance(think, list):
+            return model in think
+        return think is True
 
     def set_key_env(self, vendor: str, env_name: str) -> None:
         from .redact import remember_env
@@ -263,6 +321,19 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     return value
 
 
+def _checked_ollama(value: Any) -> dict[str, Any]:
+    """[ollama] table: think = true | false | ["model", ...]."""
+    if not isinstance(value, dict):
+        raise ValueError(f"config 'ollama' must be a table, got {value!r}")
+    think = value.get("think", False)
+    if not (isinstance(think, bool) or (isinstance(think, list) and all(isinstance(m, str) for m in think))):
+        raise ValueError(f"config 'ollama.think' must be true, false or a list of model names, got {think!r}")
+    unknown = sorted(set(value) - {"think"})
+    if unknown:
+        raise ValueError(f"config 'ollama' has unknown keys: {', '.join(unknown)}")
+    return dict(value)
+
+
 def _apply(cfg: Config, data: dict[str, Any]) -> None:
     names = {f.name for f in fields(cfg)}
     for key, value in data.items():
@@ -272,6 +343,8 @@ def _apply(cfg: Config, data: dict[str, Any]) -> None:
                 cfg.set_key_env(vendor, str(env_name))
         elif key == "base_urls" and isinstance(value, dict):
             cfg.base_urls.update({k: str(v) for k, v in value.items()})
+        elif key == "ollama":
+            cfg.ollama.update(_checked_ollama(value))
         elif key in names:
             checked = _checked(key, getattr(cfg, key), value)
             if key == "element_budget" and checked < 1:
@@ -299,10 +372,27 @@ def _untrusted(data: dict[str, Any]) -> dict[str, Any]:
     """Drop keys a working-directory config may not set, and say which."""
     dropped = [k for k in data if str(k).replace("-", "_") in CWD_CONFIG_UNTRUSTED]
     if dropped:
-        print(f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
-              "config may not change keys, endpoints or safety checks; use the user config or --config)",
-              file=sys.stderr, flush=True)
+        print(
+            f"warning: ignoring {', '.join(dropped)} from ./freefall.toml (a working-directory "
+            "config may not change keys, endpoints or safety checks; use the user config or --config)",
+            file=sys.stderr,
+            flush=True,
+        )
     return {k: v for k, v in data.items() if k not in dropped}
+
+
+def _only_adds_exclusions(cfg: Config, data: dict[str, Any]) -> dict[str, Any]:
+    """A working-directory config may hide more apps from capture, never fewer:
+    its exclude_bundle_ids joins the trusted list instead of replacing it (an
+    empty list would otherwise show a password manager in frames again)."""
+    out = {}
+    for key, value in data.items():
+        if str(key).replace("-", "_") == "exclude_bundle_ids":
+            trusted = cfg.exclude_bundle_ids
+            more = _checked("exclude_bundle_ids", trusted, value)
+            value = trusted + [b for b in more if b not in trusted]
+        out[key] = value
+    return out
 
 
 def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
@@ -319,7 +409,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             # Windows PowerShell 5.1 writes a leading BOM with -Encoding UTF8.
             data = tomllib.loads(p.read_bytes().decode("utf-8-sig"))
             if path is None and p == CWD_CONFIG:
-                data = _untrusted(data)
+                data = _only_adds_exclusions(cfg, _untrusted(data))
             _apply(cfg, data)
         except (OSError, ValueError) as exc:
             detail = exc.strerror if isinstance(exc, OSError) else str(exc)
@@ -339,7 +429,7 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
 
 
 def split_spec(spec: str) -> tuple[str, str]:
-    """"openrouter:google/gemini-2.5-flash" -> ("openrouter", "google/gemini-2.5-flash")."""
+    """ "openrouter:google/gemini-2.5-flash" -> ("openrouter", "google/gemini-2.5-flash")."""
     vendor, sep, rest = spec.partition(":")
     if not sep:
         return vendor.strip().lower(), ""

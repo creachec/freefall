@@ -5,6 +5,7 @@
   5K display costs about the same as a 1280 px one.
 - mss: portable fallback (CGWindowListCreateImage on macOS). Scales on CPU.
 """
+
 from __future__ import annotations
 
 import sys
@@ -63,8 +64,10 @@ class SCKBackend:
         import ScreenCaptureKit as SCK
 
         content, error = _wait(
-            lambda h: SCK.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
-                False, True, h
+            lambda h: (
+                SCK.SCShareableContent.getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
+                    False, True, h
+                )
             )
         )
         if content is None:

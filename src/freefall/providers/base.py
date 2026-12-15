@@ -15,6 +15,7 @@ Adapter conventions (all providers, including the OpenAI ones):
 - Use httpx directly. No vendor SDKs.
 - Never log or raise with the API key in the message.
 """
+
 from __future__ import annotations
 
 import time

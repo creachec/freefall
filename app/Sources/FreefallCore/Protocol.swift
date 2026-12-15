@@ -18,6 +18,12 @@ public enum EventType {
     public static let liveStop = "live.stop"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
+    /// The user's local memory as short planner context ("" = none).
+    public static let memorySet = "memory.set"
+    /// Type an answer into the focused field (safety gate and mode apply).
+    public static let answerInsert = "answer.insert"
+    /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
+    public static let drawEvent = "draw.event"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -108,7 +114,8 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     public var capture: String?
     /// false: the user turned confirmations off; the brain never asks.
     public var confirmations: Bool?
-    /// Optional features this client implements: "ax.query", "live", "voice.out".
+    /// Optional features this client implements: "ax.query", "live", "voice.out",
+    /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
 
     public init(client: String = Freefall.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
@@ -142,9 +149,65 @@ public enum LiveProviders {
     }
 }
 
+/// A speech model the brain can run on this Mac (src/freefall/audio/local_speech.py).
+public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
+    public let id: String  // the brain's --stt spec
+    public let name: String
+    public let size: String
+    public let note: String
+
+    public static let all: [LocalSpeechModel] = [
+        .init(id: "parakeet:v3", name: "Parakeet v3", size: "670 MB",
+              note: "Recommended. Accurate and quick, 25 European languages."),
+        .init(id: "canary:180m-flash", name: "Canary 180M Flash", size: "580 MB",
+              note: "Fastest, but misses more words. Uses your Mac's language: French, English, German or Spanish."),
+        .init(id: "whisper:small", name: "Whisper Small", size: "250 MB",
+              note: "Smallest, 99 languages. About 2 s a sentence on an Intel Mac; weak on single words."),
+        .init(id: "whisper:turbo", name: "Whisper Turbo", size: "1.1 GB",
+              note: "Accurate, 99 languages. Slow without a recent Mac: about 10 s a sentence on Intel. Uses up to 4 GB of memory."),
+    ]
+
+    /// The saved choice, or nil (cloud) when it names no model here.
+    public static func named(_ id: String?) -> LocalSpeechModel? { all.first { $0.id == id } }
+
+    /// `speech-model status` lines: "<spec> ready" or "<spec> missing".
+    public static func status(line: String) -> (id: String, state: SpeechModelState)? {
+        let parts = line.split(separator: " ").map(String.init)
+        guard parts.count == 2, named(parts[0]) != nil, let s = SpeechModelState(line: parts[1]) else { return nil }
+        return (parts[0], s)
+    }
+}
+
+/// One line of `freefall speech-model install` output.
+public enum SpeechModelState: Equatable, Sendable {
+    case checking, unavailable, missing, ready
+    case downloading(Double)
+    case failed(String)
+
+    public init?(line: String) {
+        let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+        switch parts.first {
+        case "unavailable": self = .unavailable
+        case "missing": self = .missing
+        case "ready": self = .ready
+        case "progress":
+            guard parts.count == 2, let p = Double(parts[1]) else { return nil }
+            self = .downloading(min(1, max(0, p)))
+        case "error": self = .failed(parts.count == 2 ? parts[1] : "The speech model could not be installed.")
+        default: return nil
+        }
+    }
+}
+
 public struct LiveStart: Codable, Equatable, Sendable {
     public var provider: String?
-    public init(provider: String? = nil) { self.provider = provider }
+    /// Play the live model's voice. Spoken replies are opt-in: the brain sends
+    /// no voice unless this is true.
+    public var speak: Bool?
+    public init(provider: String? = nil, speak: Bool? = nil) {
+        self.provider = provider
+        self.speak = speak
+    }
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
@@ -187,10 +250,20 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var n: Int?
     /// false when the element is disabled (`ax.elements` only; omitted when enabled).
     public var enabled: Bool?
+    /// AX help text (tooltip): the name of many icon buttons.
+    public var help: String?
+    /// For an element with no name: its nearest named ancestor (not a window).
+    public var ancestor: String?
+    /// The title and text of the sheet, dialog or alert it sits in.
+    public var dialog: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
-                x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil) {
+                x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil) {
         self.n = n
         self.enabled = enabled
+        self.help = help
+        self.ancestor = ancestor
+        self.dialog = dialog
         self.role = role
         self.title = title
         self.label = label
@@ -279,6 +352,32 @@ public struct InputNack: Codable, Equatable, Sendable {
     }
 }
 
+/// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
+/// as a model task (origin "model"): a replayed title may be model text, so
+/// it never becomes a remembered task or preference. Absent = typed by the user.
+public struct InputTextAppend: Codable, Equatable, Sendable {
+    public var text: String
+    public var replay: Bool?
+    public init(text: String, replay: Bool? = nil) {
+        self.text = text
+        self.replay = replay
+    }
+}
+
+/// The user (or the client) changed the model's drawings: cleared, dismissed,
+/// moved with a window, paused or resumed. One feedback line for the planner.
+public struct DrawEvent: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable { case cleared, dismissed, moved, paused, resumed }
+    public var kind: String
+    public var ids: [String]?
+    public var by: String?
+    public init(kind: Kind, ids: [String] = [], byUser: Bool = true) {
+        self.kind = kind.rawValue
+        self.ids = ids.isEmpty ? nil : Array(ids.prefix(32))
+        self.by = byUser ? "user" : "client"
+    }
+}
+
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
@@ -294,16 +393,27 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var y: Double
         public init(x: Double, y: Double) { self.x = x; self.y = y }
     }
-    public struct Focus: Codable, Equatable, Sendable { public var role: String; public var title: String }
+    /// The element with keyboard focus in the target app (the frontmost app
+    /// without a target): what Space or Return would press. `context` is the
+    /// title and text of the dialog around it. Never a field's value.
+    public struct Focus: Codable, Equatable, Sendable {
+        public var role: String
+        public var title: String
+        public var context: String?
+        /// cmd_id of the last command the client had run when it read this focus.
+        public var after_cmd: String?
+    }
     public var held: [String]
     public var frontmost_app: String?
     public var pointer: Point
     public var ax_focus: Focus?
-    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil) {
+    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
+                focusContext: String? = nil, focusAfterCmd: String? = nil) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
-        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title) }
+        let context = focusContext.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd) }
     }
 }
 
@@ -340,6 +450,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var brain: String?
     public var provider: String?
     public var decider: String?
+    /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
+    public var voice_local: Bool?
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -376,10 +488,22 @@ public struct WireCommand: Codable, Equatable, Sendable {
             self.n = n
         }
     }
+    /// `copy X Y W H`: the picture the brain cut from the frame, as a base64 PNG.
+    public struct Picture: Codable, Equatable, Sendable {
+        public var png: String
+        public var width: Int?
+        public var height: Int?
+        public init(png: String, width: Int? = nil, height: Int? = nil) {
+            self.png = png
+            self.width = width
+            self.height = height
+        }
+    }
     public var cmd_id: String
     public var line: String
     public var target: Target?
     public var mode: String?
+    public var image: Picture?
     /// Newest frame seq the model had seen when it wrote this line.
     public var frame_seq: UInt32?
     public var element: ElementRef?
@@ -443,12 +567,18 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
     public var state: String
     public var title: String
     public var notes: [String]?
-    public init(taskID: String, state: String, title: String, notes: [String]? = nil) {
+    /// "user" when the user started it (typed, spoken, re-activated); "model"
+    /// for a task the model added. Memory keeps only "user" tasks.
+    public var origin: String?
+    public init(taskID: String, state: String, title: String, notes: [String]? = nil, origin: String? = nil) {
         self.task_id = taskID
         self.state = state
         self.title = title
         self.notes = notes
+        self.origin = origin
     }
+
+    public var startedByUser: Bool { origin == "user" }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -467,6 +597,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         } else {
             notes = nil
         }
+        origin = try? c.decode(String.self, forKey: .origin)
     }
 }
 
@@ -494,11 +625,6 @@ public enum Freefall {
     public static let eventTag: Int64 = 0x05C7_D1FE
     public static let defaultBrainURL = "ws://127.0.0.1:8765/v1/session"
     public static let capabilities = ["ax.query", "ax.elements", "live", "voice.out"]
-    /// The push-to-talk shortcut (hold to talk, let go to send), as shown in
-    /// the menu-bar popover, onboarding and Settings. Registered in
-    /// FreefallApp/main.swift as Control + Space.
-    public static let talkShortcut = "⌃Space"
-    public static let talkShortcutWords = "hold Control and Space"
     /// Instant commands that need no model or key (src/freefall/instant.py).
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

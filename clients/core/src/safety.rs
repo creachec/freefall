@@ -17,7 +17,11 @@ pub struct KillSwitch {
 
 impl KillSwitch {
     pub fn new() -> Self {
-        KillSwitch { window_s: 1.0, last_escape: None, reason: None }
+        KillSwitch {
+            window_s: 1.0,
+            last_escape: None,
+            reason: None,
+        }
     }
     pub fn stopped(&self) -> bool {
         self.reason.is_some()
@@ -84,7 +88,10 @@ pub struct InputArbiter {
 
 impl InputArbiter {
     pub fn new() -> Self {
-        InputArbiter { kill: KillSwitch::new(), moves: Vec::new() }
+        InputArbiter {
+            kill: KillSwitch::new(),
+            moves: Vec::new(),
+        }
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
@@ -94,7 +101,11 @@ impl InputArbiter {
             if self.kill.on_escape(e.t) {
                 return Decision::KillAll;
             }
-            return if agent_busy { Decision::Interrupt } else { Decision::Ignore };
+            return if agent_busy {
+                Decision::Interrupt
+            } else {
+                Decision::Ignore
+            };
         }
         if !agent_busy {
             return Decision::Ignore;
@@ -104,7 +115,11 @@ impl InputArbiter {
             UserEventKind::MouseMove => {
                 self.moves.retain(|t| e.t - t <= 0.25);
                 self.moves.push(e.t);
-                if self.moves.len() >= 3 { Decision::Interrupt } else { Decision::Ignore }
+                if self.moves.len() >= 3 {
+                    Decision::Interrupt
+                } else {
+                    Decision::Ignore
+                }
             }
             UserEventKind::KeyUp | UserEventKind::MouseUp => Decision::Ignore,
         }
@@ -127,11 +142,17 @@ pub fn check_mode(session_mode: Mode, cmd_mode: Option<Mode>, drive_consent: boo
     if let Some(m) = cmd_mode
         && m != session_mode
     {
-        return Err(format!("bad_command: mode {} in a {} session", m.as_str(), session_mode.as_str()));
+        return Err(format!(
+            "bad_command: mode {} in a {} session",
+            m.as_str(),
+            session_mode.as_str()
+        ));
     }
     match session_mode {
         Mode::DryRun => Ok(()),
-        Mode::Guide => Err("bad_command: guide mode never posts input".into()),
+        // Defense in depth: the brain never sends acting lines in guide, and
+        // the client refuses them anyway (like the Swift Executor).
+        Mode::Guide => Err("bad_command: guide mode never acts".into()),
         Mode::Background if !bound => Err("no_target_app".into()),
         Mode::Background => Ok(()),
         Mode::Drive if !drive_consent => Err("bad_command: drive needs consent".into()),
@@ -144,7 +165,11 @@ mod tests {
     use super::*;
 
     fn key(escape: bool, t: f64) -> UserEvent {
-        UserEvent { kind: UserEventKind::KeyDown { escape }, tag: 0, t }
+        UserEvent {
+            kind: UserEventKind::KeyDown { escape },
+            tag: 0,
+            t,
+        }
     }
 
     #[test]
@@ -159,11 +184,29 @@ mod tests {
     #[test]
     fn agent_input_is_ignored_and_user_input_interrupts() {
         let mut a = InputArbiter::new();
-        let ours = UserEvent { kind: UserEventKind::MouseDown, tag: EVENT_TAG, t: 0.0 };
+        let ours = UserEvent {
+            kind: UserEventKind::MouseDown,
+            tag: EVENT_TAG,
+            t: 0.0,
+        };
         assert_eq!(a.observe(ours, true), Decision::Ignore);
-        assert_eq!(a.observe(UserEvent { kind: UserEventKind::MouseDown, tag: 0, t: 0.1 }, true), Decision::Interrupt);
+        assert_eq!(
+            a.observe(
+                UserEvent {
+                    kind: UserEventKind::MouseDown,
+                    tag: 0,
+                    t: 0.1
+                },
+                true
+            ),
+            Decision::Interrupt
+        );
         assert_eq!(a.observe(key(false, 0.2), false), Decision::Ignore);
-        let mv = |t| UserEvent { kind: UserEventKind::MouseMove, tag: 0, t };
+        let mv = |t| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag: 0,
+            t,
+        };
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.2), true), Decision::Interrupt);
@@ -174,12 +217,16 @@ mod tests {
         assert!(check_mode(Mode::DryRun, Some(Mode::DryRun), false, false).is_ok());
         assert!(check_mode(Mode::DryRun, Some(Mode::Drive), true, true).is_err());
         assert_eq!(
-            check_mode(Mode::Guide, None, true, true),
-            Err("bad_command: guide mode never posts input".into())
+            check_mode(Mode::Background, None, false, false),
+            Err("no_target_app".into())
         );
-        assert_eq!(check_mode(Mode::Background, None, false, false), Err("no_target_app".into()));
         assert!(check_mode(Mode::Drive, None, false, true).is_err());
         assert!(check_mode(Mode::Drive, None, true, false).is_ok());
+        assert_eq!(
+            check_mode(Mode::Guide, None, true, true),
+            Err("bad_command: guide mode never acts".into())
+        );
+        assert!(check_mode(Mode::Guide, Some(Mode::Guide), true, true).is_err());
         assert_eq!(ConfirmPolicy::default(), ConfirmPolicy::Deny);
     }
 }

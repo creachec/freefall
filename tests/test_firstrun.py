@@ -12,8 +12,16 @@ import pytest
 
 from ws_test_server import socket_dir, ws_connection
 
-from freefall.cli import (app_selection, build_parser, doctor_fixes, doctor_notes, exit_with_app, main,
-                              selected_key_report, serve_notes)
+from freefall.cli import (
+    app_selection,
+    build_parser,
+    doctor_fixes,
+    doctor_notes,
+    exit_with_app,
+    main,
+    selected_key_report,
+    serve_notes,
+)
 from freefall.commands import Command, parse_all, parse_line
 from freefall.config import Config
 from freefall.providers import get_provider
@@ -23,13 +31,26 @@ from freefall.server.dispatch import DryRunOnly, WireSink
 from freefall.server.session import HEADER, Session
 
 FAKE_OR_KEY = "sk-or-v1-" + "x" * 24  # synthetic, built at runtime
-ALL_OK = [("Screen Recording", "ok", ""), ("Input Monitoring", "ok", ""), ("Post events", "ok", ""),
-          ("Accessibility", "ok", ""), ("Microphone", "ok", "")]
+ALL_OK = [
+    ("Screen Recording", "ok", ""),
+    ("Input Monitoring", "ok", ""),
+    ("Post events", "ok", ""),
+    ("Accessibility", "ok", ""),
+    ("Microphone", "ok", ""),
+]
 
 
 def _clear_keys(monkeypatch):
-    for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
-                 "OPENROUTER_API_KEY", "TYPESAFE_API_KEY"):
+    for name in (
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "TYPESAFE_API_KEY",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -75,6 +96,20 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
     assert cfg.decider == "local" and len(notes) == 1 and "offline" in notes[0]
     cfg = Config(provider="openrouter:google/gemini-3.1-flash-lite", decider="local")
     assert "OPENROUTER_API_KEY" in serve_notes(cfg)[0]
+
+
+def test_serve_dictates_with_deepseek_only_when_it_is_the_planner(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    cfg = Config(provider="deepseek:deepseek-flash", decider="local")
+    assert any("deepseek:asr" in n for n in serve_notes(cfg)) and cfg.stt == "deepseek:asr"
+    other = Config(provider="fake:demo", decider="local")  # voice never goes to a vendor the app did not name
+    serve_notes(other)
+    assert other.stt == Config().stt
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    cfg = Config(provider="deepseek:deepseek-flash", decider="local")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt
 
 
 def test_serve_says_where_the_key_came_from(monkeypatch):
@@ -131,7 +166,9 @@ def test_doctor_names_the_selected_model_and_its_key(monkeypatch):
     assert not any("sk-or" in line for line in lines)
 
     assert selected_key_report(Config(provider="fake:demo"), *app_selection(_Run("Demo", True))) == [
-        "Selected model: fake:demo (needs no key)", "Freefall.app uses Demo, which needs no key."]
+        "Selected model: fake:demo (needs no key)",
+        "Freefall.app uses Demo, which needs no key.",
+    ]
     assert app_selection(_Run(None, True)) == (None, None)  # app never opened
 
 
@@ -160,9 +197,7 @@ def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
 
     monkeypatch.setattr("freefall.server.serve", fake_serve)
     for value in ("off", "none"):
-        args = build_parser().parse_args(
-            ["serve", "--provider", "fake:demo", "--decider", "local", "--pointer", value]
-        )
+        args = build_parser().parse_args(["serve", "--provider", "fake:demo", "--decider", "local", "--pointer", value])
         assert args.func(args) in (None, 0)
     captured = capsys.readouterr()
     assert "unknown pointer" not in captured.err and captured.out.count("brain listening on") == 2
@@ -171,7 +206,7 @@ def test_serve_treats_off_and_none_pointer_as_disabled(monkeypatch, capsys):
 def test_demo_script_is_valid_and_harmless():
     parsed = parse_all(DEMO_SCRIPT, width=1280, height=800)
     assert all(isinstance(p, Command) for p in parsed), parsed
-    assert [p.verb for p in parsed] ==["say", "move", "click", "type", "done"]
+    assert [p.verb for p in parsed] == ["say", "move", "click", "type", "done"]
     assert get_provider("fake:demo", Config()).scripts == [DEMO_SCRIPT]
 
 
@@ -203,8 +238,9 @@ def test_demo_runs_end_to_end_in_dry_run():
                         if ev["type"] == "computer.commands":
                             for c in d["cmds"]:
                                 lines.append(c["line"])
-                                await _send(ws, "computer.command.results",
-                                            results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+                                await _send(
+                                    ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)]
+                                )
                         elif ev["type"] == "say":
                             said.append(d["text"])
                         elif ev["type"] == "error":
@@ -224,8 +260,7 @@ async def _session(cfg, mode):
     hub = Hub(cfg)
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
-            await _send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"],
-                        drive_consent=True)
+            await _send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"], drive_consent=True)
             await ws.send(_frame())
             async with asyncio.timeout(5):
                 while not hub.sessions:
@@ -295,8 +330,10 @@ def test_cli_refuses_live_with_scripted_model(capsys):
 
 def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
     """--live with no terminal for the confirmation aborts instead of raising EOFError."""
+
     def no_tty(prompt=""):
         raise EOFError
+
     monkeypatch.setattr("builtins.input", no_tty)
     # Windows live input requires the input hooks, so --no-tap is refused there
     # before the confirmation prompt; the test is about the missing terminal.
@@ -305,3 +342,18 @@ def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):
         args.append("--no-tap")
     assert main(args) == 2
     assert "no terminal" in capsys.readouterr().out
+
+
+def test_voice_that_stays_on_this_mac_is_never_moved_to_deepseek(monkeypatch):
+    """whisper-local needs no key, so the DeepSeek dictation fallback never
+    replaces it: the audio stays on this Mac even with DeepSeek as the planner."""
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
+    cfg = Config(provider="deepseek:deepseek-flash", decider="local", stt="whisper-local")
+    notes = serve_notes(cfg)
+    assert cfg.stt == "whisper-local" and not any("deepseek:asr" in n for n in notes)
+    # No DeepSeek key: DeepSeek is not used for anything, voice included.
+    monkeypatch.delenv("DEEPSEEK_API_KEY")
+    cfg = Config(provider="deepseek:deepseek-flash", decider="local")
+    serve_notes(cfg)
+    assert cfg.stt == Config().stt

@@ -34,8 +34,11 @@ class LocalHTTP(FastMCP):
                 if scope["type"] == "http":
                     values = [v for k, v in scope["headers"] if k.lower() == b"authorization"]
                     if len(values) != 1 or not hmac.compare_digest(values[0], expected):
-                        return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+                        return await Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})(
+                            scope, receive, send
+                        )
                 await next_app(scope, receive, send)
+
             return handle
 
         app.add_middleware(authenticate)
@@ -69,9 +72,7 @@ class Bridge:
             port, token = int(endpoint["port"]), endpoint["token"]
             if not isinstance(token, str):
                 return None
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection("127.0.0.1", port, limit=16 << 20), 5
-            )
+            reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port, limit=16 << 20), 5)
         except (OSError, ValueError, KeyError, TypeError, TimeoutError):
             return None
         return reader, writer, token
@@ -151,9 +152,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     ) -> dict:
         """Start a task in `mode`, or in the app's current mode (Background by default; dry-run
         without the app). Poll freefall_task_status with task_id. Drive needs explicit app consent."""
-        return await bridge.call(
-            "run_task", text=text, mode=mode, provider=provider, decider=decider
-        )
+        return await bridge.call("run_task", text=text, mode=mode, provider=provider, decider=decider)
 
     @m.tool()
     async def freefall_task_status(id: int) -> dict:
@@ -181,9 +180,7 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
     @m.tool()
     async def freefall_decide(questions: list[Decision]) -> list[dict]:
         """Ask predicate, choice (options) or score (levels) questions about the screen without acting."""
-        return await bridge.call(
-            "decide", questions=[q.model_dump() for q in questions]
-        )
+        return await bridge.call("decide", questions=[q.model_dump() for q in questions])
 
     @m.tool()
     async def freefall_stop() -> dict:

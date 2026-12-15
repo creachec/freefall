@@ -50,11 +50,11 @@ use windows::core::PCWSTR;
 use crate::hud_api::{ConfirmView, HudAction, HudHandle, HudPhase, HudUpdate, InkDrawItem};
 use crate::tray_win::{self, TrayEvent, TrayIcon, WM_TRAYICON};
 
-const HUD_W: i32 = 540;
-const HUD_H: i32 = 280;
+const HUD_W: i32 = 580;
+const HUD_H: i32 = 440;
 const HUD_TOP_MARGIN: i32 = 14;
 
-const POPUP_W: i32 = 420;
+const POPUP_W: i32 = 440;
 const POPUP_H: i32 = 44;
 
 const ORB_CX: f32 = HUD_W as f32 * 0.5;
@@ -65,14 +65,23 @@ const PILL_Y: f32 = 58.0;
 const PILL_H: f32 = 38.0;
 const PILL_RADIUS: f32 = 19.0;
 const PILL_MIN_W: f32 = 286.0;
-const PILL_MAX_W: f32 = 410.0;
+const PILL_MAX_W: f32 = 430.0;
 
 const BUBBLE_Y: f32 = 104.0;
-const BUBBLE_MAX_W: f32 = 460.0;
+const BUBBLE_MAX_W: f32 = 480.0;
 const BUBBLE_TTL_S: f64 = 6.5;
 const BUBBLE_FADE_S: f64 = 0.8;
 
-const CONFIRM_W: f32 = 444.0;
+const ANSWER_W: f32 = 532.0;
+const ANSWER_MIN_H: f32 = 96.0;
+const ANSWER_MAX_H: f32 = 316.0;
+const ANSWER_MAX_CHARS: usize = 1_200;
+const ANSWER_RAW_MAX_CHARS: usize = 2_000;
+const ANSWER_TTL_S: f64 = 45.0;
+const ANSWER_FADE_S: f64 = 1.2;
+const COPIED_FLASH_S: f64 = 2.0;
+
+const CONFIRM_W: f32 = 464.0;
 const CONFIRM_H: f32 = 88.0;
 
 const INK_FADE_IN_S: f64 = 0.14;
@@ -241,6 +250,10 @@ pub(crate) enum HitTarget {
     MicButton,
     QuickTextButton,
     StopButton,
+    AnswerBody,
+    AnswerInsert,
+    AnswerCopy,
+    AnswerDismiss,
     ConfirmApprove,
     ConfirmDeny,
 }
@@ -252,6 +265,9 @@ impl HitTarget {
             HitTarget::MicButton
                 | HitTarget::QuickTextButton
                 | HitTarget::StopButton
+                | HitTarget::AnswerInsert
+                | HitTarget::AnswerCopy
+                | HitTarget::AnswerDismiss
                 | HitTarget::ConfirmApprove
                 | HitTarget::ConfirmDeny
         )
@@ -268,6 +284,10 @@ pub(crate) struct HudLayout {
     pub text_btn: RectF,
     pub stop_btn: RectF,
     pub bubble: Option<RectF>,
+    pub answer_card: Option<RectF>,
+    pub answer_insert: Option<RectF>,
+    pub answer_copy: Option<RectF>,
+    pub answer_dismiss: Option<RectF>,
     pub confirm_card: Option<RectF>,
     pub confirm_approve: Option<RectF>,
     pub confirm_deny: Option<RectF>,
@@ -278,6 +298,7 @@ impl HudLayout {
         status_text: &str,
         mode_text: &str,
         bubble_dims: Option<(f32, f32)>,
+        answer_body_h: Option<f32>,
         has_confirm: bool,
     ) -> Self {
         let est_label_w = (status_text.chars().count() as f32 * 7.6).clamp(58.0, 154.0);
@@ -312,15 +333,44 @@ impl HudLayout {
 
         let bubble = bubble_dims.map(|(bw, bh)| {
             let clamped_w = bw.clamp(190.0, BUBBLE_MAX_W);
-            let clamped_h = bh.clamp(34.0, 74.0);
+            let clamped_h = bh.clamp(34.0, 66.0);
             let bx = ((HUD_W as f32 - clamped_w) * 0.5).round();
             RectF::new(bx, BUBBLE_Y, clamped_w, clamped_h)
         });
 
-        let (confirm_card, confirm_approve, confirm_deny) = if has_confirm {
-            let cy = match bubble {
-                Some(b) => (b.bottom() + 8.0).min(HUD_H as f32 - CONFIRM_H - 10.0),
+        let (answer_card, answer_insert, answer_copy, answer_dismiss) = if let Some(body_h) = answer_body_h {
+            let top_y = match bubble {
+                Some(b) => b.bottom() + 8.0,
                 None => BUBBLE_Y,
+            };
+            let max_h = if has_confirm {
+                (HUD_H as f32 - CONFIRM_H - 18.0 - top_y).clamp(ANSWER_MIN_H, ANSWER_MAX_H)
+            } else {
+                (HUD_H as f32 - 12.0 - top_y).clamp(ANSWER_MIN_H, ANSWER_MAX_H)
+            };
+            let card_h = (body_h + 74.0).clamp(ANSWER_MIN_H, max_h);
+            let ax = ((HUD_W as f32 - ANSWER_W) * 0.5).round();
+            let card = RectF::new(ax, top_y, ANSWER_W, card_h);
+            let abtn_h = 26.0;
+            let abtn_y = card.bottom() - abtn_h - 10.0;
+            let dismiss_w = 72.0;
+            let copy_w = 82.0;
+            let insert_w = 82.0;
+            let dismiss = RectF::new(card.right() - 12.0 - dismiss_w, abtn_y, dismiss_w, abtn_h);
+            let copy = RectF::new(dismiss.x - 8.0 - copy_w, abtn_y, copy_w, abtn_h);
+            let insert = RectF::new(copy.x - 8.0 - insert_w, abtn_y, insert_w, abtn_h);
+            (Some(card), Some(insert), Some(copy), Some(dismiss))
+        } else {
+            (None, None, None, None)
+        };
+
+        let (confirm_card, confirm_approve, confirm_deny) = if has_confirm {
+            let cy = if let Some(ac) = answer_card {
+                (ac.bottom() + 8.0).min(HUD_H as f32 - CONFIRM_H - 8.0)
+            } else if let Some(b) = bubble {
+                (b.bottom() + 8.0).min(HUD_H as f32 - CONFIRM_H - 8.0)
+            } else {
+                BUBBLE_Y
             };
             let cx = ((HUD_W as f32 - CONFIRM_W) * 0.5).round();
             let card = RectF::new(cx, cy, CONFIRM_W, CONFIRM_H);
@@ -344,6 +394,10 @@ impl HudLayout {
             text_btn,
             stop_btn,
             bubble,
+            answer_card,
+            answer_insert,
+            answer_copy,
+            answer_dismiss,
             confirm_card,
             confirm_approve,
             confirm_deny,
@@ -360,6 +414,26 @@ impl HudLayout {
             && r.contains(x, y)
         {
             return HitTarget::ConfirmDeny;
+        }
+        if let Some(r) = self.answer_insert
+            && r.contains(x, y)
+        {
+            return HitTarget::AnswerInsert;
+        }
+        if let Some(r) = self.answer_copy
+            && r.contains(x, y)
+        {
+            return HitTarget::AnswerCopy;
+        }
+        if let Some(r) = self.answer_dismiss
+            && r.contains(x, y)
+        {
+            return HitTarget::AnswerDismiss;
+        }
+        if let Some(r) = self.answer_card
+            && r.contains(x, y)
+        {
+            return HitTarget::AnswerBody;
         }
         if self.mic_btn.contains(x, y) {
             return HitTarget::MicButton;
@@ -379,6 +453,11 @@ impl HudLayout {
     /// True if screen clicks should land on the HUD rather than pass through.
     pub fn is_interactive_point(&self, x: f32, y: f32) -> bool {
         if self.pill.contains(x, y) {
+            return true;
+        }
+        if let Some(card) = self.answer_card
+            && card.contains(x, y)
+        {
             return true;
         }
         if let Some(card) = self.confirm_card
@@ -446,6 +525,44 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(keep).collect();
     out.push('…');
     out
+}
+
+/// Unescape literal `\n` / `\t` sequences and neatly clean basic markdown
+/// markers (`**bold**`, `__italic__`, `` `code` ``, `# headings`, `- bullets`)
+/// for readable display in the on-screen Answer Card, returning
+/// `(clean_full, display_text)`.
+pub(crate) fn format_answer_text(raw: &str) -> (String, String) {
+    let normalized = raw
+        .replace("\r\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\t", "    ");
+    let mut lines_out = Vec::new();
+    for line in normalized.lines() {
+        let trimmed_start = line.trim_start();
+        let mut s = trimmed_start;
+        // Strip leading markdown headings (`# `, `## `, ...).
+        let hashes = s.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes) && s.as_bytes().get(hashes) == Some(&b' ') {
+            s = s[hashes + 1..].trim_start();
+        }
+        let bullet = if let Some(rest) = s.strip_prefix("- ").or_else(|| s.strip_prefix("* ")) {
+            s = rest;
+            true
+        } else {
+            false
+        };
+        let cleaned = s.replace("**", "").replace("__", "").replace('`', "");
+        let cleaned = cleaned.trim_end();
+        if bullet {
+            lines_out.push(format!("• {cleaned}"));
+        } else {
+            lines_out.push(cleaned.to_string());
+        }
+    }
+    let full = lines_out.join("\n").trim().to_string();
+    let full_clipped: String = full.chars().take(ANSWER_RAW_MAX_CHARS).collect();
+    let display = truncate_chars(&full_clipped, ANSWER_MAX_CHARS);
+    (full_clipped, display)
 }
 
 /// Fast-attack, gentle-release audio envelope smoother for the glowing orb rings.
@@ -1342,8 +1459,8 @@ struct TextScratchpad {
 }
 
 impl TextScratchpad {
-    const W: i32 = 512;
-    const H: i32 = 128;
+    const W: i32 = 560;
+    const H: i32 = 300;
 
     fn new() -> Result<Self, String> {
         let surface = DibSurface::new(Self::W, Self::H)?;
@@ -1534,6 +1651,13 @@ struct ActiveBubble {
     updated_at: Instant,
 }
 
+struct ActiveAnswer {
+    raw_text: String,
+    display_text: String,
+    updated_at: Instant,
+    copied_until: Option<Instant>,
+}
+
 struct ActiveConfirm {
     view: ConfirmView,
     shown_at: Instant,
@@ -1584,6 +1708,7 @@ struct HudApp {
     mic_smooth: f32,
 
     bubble: Option<ActiveBubble>,
+    answer: Option<ActiveAnswer>,
     confirm: Option<ActiveConfirm>,
     ink_items: Vec<ActiveInk>,
     ink_visible: bool,
@@ -1660,15 +1785,22 @@ impl HudApp {
                         });
                     }
                 }
-                HudUpdate::Say(text) => {
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        self.bubble = Some(ActiveBubble {
-                            is_user: false,
-                            text: truncate_chars(trimmed, 175),
+                HudUpdate::Say(text) | HudUpdate::AnswerShow(text) => {
+                    let (raw_text, display_text) = format_answer_text(&text);
+                    if !display_text.is_empty() {
+                        self.answer = Some(ActiveAnswer {
+                            raw_text,
+                            display_text,
                             updated_at: now,
+                            copied_until: None,
                         });
+                        // Replace any transient user/agent transcript bubble so the
+                        // Answer Card sits cleanly right below the pill.
+                        self.bubble = None;
                     }
+                }
+                HudUpdate::AnswerClear => {
+                    self.answer = None;
                 }
                 HudUpdate::ConfirmShow(view) => {
                     self.confirm = Some(ActiveConfirm { view, shown_at: now });
@@ -1737,6 +1869,24 @@ impl HudApp {
             self.bubble = None;
         }
 
+        // Expire written Answer Card after 45s unless hovered or a confirmation is active.
+        let answer_hovered = matches!(
+            self.hovered,
+            HitTarget::AnswerBody | HitTarget::AnswerInsert | HitTarget::AnswerCopy | HitTarget::AnswerDismiss
+        );
+        if self.confirm.is_none()
+            && !answer_hovered
+            && let Some(a) = &self.answer
+            && now.saturating_duration_since(a.updated_at).as_secs_f64() >= ANSWER_TTL_S
+        {
+            self.answer = None;
+        }
+        if let Some(a) = &mut self.answer
+            && a.copied_until.is_some_and(|until| now >= until)
+        {
+            a.copied_until = None;
+        }
+
         // Prune expired Ink items.
         self.ink_items.retain(|entry| {
             let elapsed = now.saturating_duration_since(entry.added_at).as_secs_f64();
@@ -1799,6 +1949,29 @@ impl HudApp {
         }
     }
 
+    fn answer_alpha(&self, now: Instant) -> f32 {
+        let Some(a) = &self.answer else {
+            return 0.0;
+        };
+        if self.confirm.is_some()
+            || matches!(
+                self.hovered,
+                HitTarget::AnswerBody | HitTarget::AnswerInsert | HitTarget::AnswerCopy | HitTarget::AnswerDismiss
+            )
+        {
+            return 1.0;
+        }
+        let age = now.saturating_duration_since(a.updated_at).as_secs_f64();
+        let remaining = ANSWER_TTL_S - age;
+        if remaining <= 0.0 {
+            0.0
+        } else if remaining < ANSWER_FADE_S {
+            (remaining / ANSWER_FADE_S) as f32
+        } else {
+            1.0
+        }
+    }
+
     fn render_hud(&mut self, now: Instant) {
         let time_s = now.saturating_duration_since(self.started_at).as_secs_f32();
         let error_age_s = now.saturating_duration_since(self.error_since).as_secs_f32();
@@ -1813,14 +1986,31 @@ impl HudApp {
                 let max_text_w = (BUBBLE_MAX_W as i32 - text_pad_x).max(120);
                 let (tw, th) = self.text.measure_wrapped(FontRole::Bubble, &b.text, max_text_w);
                 let bw = (tw + text_pad_x + 4) as f32;
-                let bh = (th + 18).min(74) as f32;
+                let bh = (th + 18).min(66) as f32;
                 (bw, bh)
             })
         } else {
             None
         };
 
-        let layout = HudLayout::compute(&status_label, mode_label, bubble_dims, self.confirm.is_some());
+        let answer_alpha = self.answer_alpha(now);
+        let answer_body_h = if answer_alpha > 0.01 {
+            self.answer.as_ref().map(|a| {
+                let max_text_w = (ANSWER_W as i32 - 28).max(180);
+                let (_tw, th) = self.text.measure_wrapped(FontRole::Bubble, &a.display_text, max_text_w);
+                (th as f32).clamp(22.0, ANSWER_MAX_H - 74.0)
+            })
+        } else {
+            None
+        };
+
+        let layout = HudLayout::compute(
+            &status_label,
+            mode_label,
+            bubble_dims,
+            answer_body_h,
+            self.confirm.is_some(),
+        );
         self.layout = layout.clone();
 
         let mut canvas = self.hud_surface.canvas();
@@ -2030,6 +2220,172 @@ impl HudApp {
                 tg,
                 tb,
                 (242.0 * ba) as u8,
+            );
+        }
+
+        // 3b. Silent On-Screen Written Answer Card (`Digitar` / `Copiar` / `Fechar`).
+        if let (Some(card), Some(insert_r), Some(copy_r), Some(dismiss_r), Some(active)) = (
+            layout.answer_card,
+            layout.answer_insert,
+            layout.answer_copy,
+            layout.answer_dismiss,
+            &self.answer,
+        ) {
+            let aa = answer_alpha.clamp(0.0, 1.0);
+            let copied = active.copied_until.is_some_and(|until| now < until);
+
+            canvas.draw_drop_shadow(card, 16.0, 4.0, 12.0, 96.0 * aa);
+            canvas.fill_rounded_rect_gradient(
+                card,
+                16.0,
+                (19, 27, 40, (238.0 * aa) as u8),
+                (12, 17, 26, (234.0 * aa) as u8),
+            );
+            canvas.stroke_rounded_rect(card, 16.0, 1.1, 56, 189, 248, (96.0 * aa) as u8);
+
+            // Header bar: glowing dot + "Resposta" on left, status/Esc hint on right.
+            canvas.fill_circle(card.x + 16.0, card.y + 17.0, 3.6, 56, 189, 248, (240.0 * aa) as u8);
+            self.text.draw_text_aa(
+                &mut canvas,
+                FontRole::ConfirmTitle,
+                "Resposta",
+                RectF::new(card.x + 26.0, card.y + 8.0, 140.0, 18.0),
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                186,
+                230,
+                253,
+                (238.0 * aa) as u8,
+            );
+            let (hint_text, hint_col) = if copied {
+                ("Copiado!", (52u8, 211u8, 153u8))
+            } else {
+                ("Esc para fechar", (148u8, 163u8, 184u8))
+            };
+            self.text.draw_text_aa(
+                &mut canvas,
+                FontRole::Chip,
+                hint_text,
+                RectF::new(card.right() - 124.0, card.y + 8.0, 110.0, 18.0),
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                hint_col.0,
+                hint_col.1,
+                hint_col.2,
+                (210.0 * aa) as u8,
+            );
+
+            // Hairline divider under header.
+            canvas.draw_line_aa(
+                card.x + 14.0,
+                card.y + 29.0,
+                card.right() - 14.0,
+                card.y + 29.0,
+                1.0,
+                0.0,
+                255,
+                255,
+                255,
+                (26.0 * aa) as u8,
+            );
+
+            // Multi-line wrapped answer body.
+            let body_h = (insert_r.y - (card.y + 36.0) - 8.0).max(20.0);
+            let body_rect = RectF::new(card.x + 14.0, card.y + 36.0, card.w - 28.0, body_h);
+            self.text.draw_text_aa(
+                &mut canvas,
+                FontRole::Bubble,
+                &active.display_text,
+                body_rect,
+                DT_LEFT | DT_WORDBREAK,
+                241,
+                245,
+                249,
+                (246.0 * aa) as u8,
+            );
+
+            // Digitar button (sky blue accent -> types into focused field via `answer.insert`).
+            let ins_hover = self.hovered == HitTarget::AnswerInsert;
+            canvas.fill_rounded_rect(
+                insert_r,
+                13.0,
+                14,
+                165,
+                233,
+                ((if ins_hover { 244.0 } else { 196.0 }) * aa) as u8,
+            );
+            canvas.stroke_rounded_rect(insert_r, 13.0, 1.0, 125, 211, 252, (150.0 * aa) as u8);
+            self.text.draw_text_aa(
+                &mut canvas,
+                FontRole::Button,
+                "Digitar",
+                insert_r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                255,
+                255,
+                255,
+                (252.0 * aa) as u8,
+            );
+
+            // Copiar button (turns emerald "Copiado" briefly when clicked).
+            let copy_hover = self.hovered == HitTarget::AnswerCopy;
+            let (copy_bg, copy_border, copy_label) = if copied {
+                ((16u8, 185u8, 129u8, 224.0), (110u8, 231u8, 183u8), "Copiado")
+            } else {
+                (
+                    (255u8, 255u8, 255u8, if copy_hover { 56.0 } else { 26.0 }),
+                    (148u8, 163u8, 184u8),
+                    "Copiar",
+                )
+            };
+            canvas.fill_rounded_rect(
+                copy_r,
+                13.0,
+                copy_bg.0,
+                copy_bg.1,
+                copy_bg.2,
+                (copy_bg.3 * aa) as u8,
+            );
+            canvas.stroke_rounded_rect(
+                copy_r,
+                13.0,
+                1.0,
+                copy_border.0,
+                copy_border.1,
+                copy_border.2,
+                (120.0 * aa) as u8,
+            );
+            self.text.draw_text_aa(
+                &mut canvas,
+                FontRole::Button,
+                copy_label,
+                copy_r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                248,
+                250,
+                252,
+                (248.0 * aa) as u8,
+            );
+
+            // Fechar button (muted glass pill).
+            let dis_hover = self.hovered == HitTarget::AnswerDismiss;
+            canvas.fill_rounded_rect(
+                dismiss_r,
+                13.0,
+                255,
+                255,
+                255,
+                ((if dis_hover { 52.0 } else { 18.0 }) * aa) as u8,
+            );
+            canvas.stroke_rounded_rect(dismiss_r, 13.0, 1.0, 255, 255, 255, (54.0 * aa) as u8);
+            self.text.draw_text_aa(
+                &mut canvas,
+                FontRole::Button,
+                "Fechar",
+                dismiss_r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                203,
+                213,
+                225,
+                (240.0 * aa) as u8,
             );
         }
 
@@ -2276,6 +2632,31 @@ impl HudApp {
                         );
                     }
                 }
+                "line" => {
+                    canvas.draw_line_aa(
+                        r.x,
+                        r.y,
+                        r.x2,
+                        r.y2,
+                        3.4,
+                        6.0,
+                        cr,
+                        cg,
+                        cb,
+                        (242.0 * alpha) as u8,
+                    );
+                    if let Some(txt) = &r.text {
+                        draw_ink_badge(
+                            &mut canvas,
+                            &mut self.text,
+                            (r.x + r.x2) * 0.5,
+                            r.y.min(r.y2) - 30.0,
+                            txt,
+                            (cr, cg, cb),
+                            alpha,
+                        );
+                    }
+                }
                 "label" | "text" => {
                     if let Some(txt) = &r.text {
                         draw_ink_badge(
@@ -2329,7 +2710,26 @@ impl HudApp {
                 }
                 false
             }
-            HitTarget::None | HitTarget::PillBody => false,
+            HitTarget::AnswerInsert => {
+                if let Some(ans) = &self.answer {
+                    self.push_action(HudAction::InsertAnswer(ans.raw_text.clone()));
+                }
+                false
+            }
+            HitTarget::AnswerCopy => {
+                if let Some(ans) = &mut self.answer {
+                    ans.copied_until = Some(Instant::now() + Duration::from_secs_f64(COPIED_FLASH_S));
+                    let text = ans.raw_text.clone();
+                    self.push_action(HudAction::CopyAnswer(text));
+                }
+                false
+            }
+            HitTarget::AnswerDismiss => {
+                self.answer = None;
+                self.push_action(HudAction::DismissAnswer);
+                false
+            }
+            HitTarget::None | HitTarget::PillBody | HitTarget::AnswerBody => false,
         }
     }
 }
@@ -2594,6 +2994,7 @@ fn run_gui_thread(
             phase_default_label(initial_phase),
             mode_chip_label(initial_mode),
             None,
+            None,
             false,
         );
 
@@ -2628,6 +3029,7 @@ fn run_gui_thread(
             mic_target: 0.0,
             mic_smooth: 0.0,
             bubble: None,
+            answer: None,
             confirm: None,
             ink_items: Vec::new(),
             ink_visible: false,
@@ -3211,7 +3613,7 @@ mod tests {
 
     #[test]
     fn layout_hit_testing_and_click_through_boundaries() {
-        let layout = HudLayout::compute("Ouvindo", "Drive", Some((320.0, 44.0)), true);
+        let layout = HudLayout::compute("Ouvindo", "Drive", Some((320.0, 44.0)), Some(60.0), true);
 
         // Inside each button hits the exact button target.
         let (mx, my) = layout.mic_btn.center();
@@ -3223,6 +3625,23 @@ mod tests {
 
         let (sx, sy) = layout.stop_btn.center();
         assert_eq!(layout.hit_test(sx, sy), HitTarget::StopButton);
+
+        // Answer Card body and its three interactive buttons (`Digitar`, `Copiar`, `Fechar`).
+        let card = layout.answer_card.expect("answer card rect");
+        assert!(layout.is_interactive_point(card.x + 10.0, card.y + 10.0));
+        assert_eq!(layout.hit_test(card.x + 10.0, card.y + 10.0), HitTarget::AnswerBody);
+
+        let ins = layout.answer_insert.expect("answer insert rect");
+        assert_eq!(layout.hit_test(ins.center().0, ins.center().1), HitTarget::AnswerInsert);
+        assert!(HitTarget::AnswerInsert.is_clickable());
+
+        let cp = layout.answer_copy.expect("answer copy rect");
+        assert_eq!(layout.hit_test(cp.center().0, cp.center().1), HitTarget::AnswerCopy);
+        assert!(HitTarget::AnswerCopy.is_clickable());
+
+        let dis = layout.answer_dismiss.expect("answer dismiss rect");
+        assert_eq!(layout.hit_test(dis.center().0, dis.center().1), HitTarget::AnswerDismiss);
+        assert!(HitTarget::AnswerDismiss.is_clickable());
 
         let approve = layout.confirm_approve.expect("confirm approve rect");
         assert_eq!(layout.hit_test(approve.center().0, approve.center().1), HitTarget::ConfirmApprove);
@@ -3238,10 +3657,23 @@ mod tests {
     }
 
     #[test]
+    fn format_answer_text_unescapes_and_cleans_basic_markdown() {
+        let (full, disp) = format_answer_text("## Resumo\\n- **Primeiro** `item`\\n* __Segundo__");
+        assert_eq!(full, "Resumo\n• Primeiro item\n• Segundo");
+        assert_eq!(disp, full);
+
+        let long = "a".repeat(ANSWER_MAX_CHARS + 50);
+        let (full_l, disp_l) = format_answer_text(&long);
+        assert_eq!(full_l.chars().count(), ANSWER_MAX_CHARS + 50);
+        assert_eq!(disp_l.chars().count(), ANSWER_MAX_CHARS);
+        assert!(disp_l.ends_with('…'));
+    }
+
+    #[test]
     fn sdf_pill_and_orb_preserve_premultiplied_alpha_invariant() {
         let mut pixels = vec![0u32; (HUD_W as usize) * (HUD_H as usize)];
         let mut canvas = PixelCanvas::new(HUD_W as usize, HUD_H as usize, &mut pixels);
-        let layout = HudLayout::compute("Ouvindo", "Drive", None, false);
+        let layout = HudLayout::compute("Ouvindo", "Drive", None, None, false);
 
         canvas.draw_skydive_orb(ORB_CX, ORB_CY, ORB_RADIUS, HudPhase::Listening, 0.72, 1.25, 0.0);
         canvas.draw_drop_shadow(layout.pill, PILL_RADIUS, 4.0, 11.0, 92.0);
@@ -3361,6 +3793,7 @@ mod tests {
             role: "user".into(),
             text: "Abre o bloco de notas".into(),
         });
+        hud.update(HudUpdate::AnswerShow("Resposta escrita na tela:\n- **Item 1**".into()));
         hud.update(HudUpdate::InkAdd(InkDrawItem {
             kind: "circle".into(),
             x: 0.5,
@@ -3398,6 +3831,7 @@ mod tests {
             }]
         );
 
+        hud.update(HudUpdate::AnswerClear);
         hud.update(HudUpdate::InkClear);
         hud.update(HudUpdate::Shutdown);
         drop(hud);

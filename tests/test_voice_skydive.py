@@ -305,7 +305,8 @@ def test_local_whisper_stt_spec_cache_resample_prompt_and_hallucinations(monkeyp
     assert calls[0]["kwargs"]["language"] == "pt"
     assert calls[0]["kwargs"]["beam_size"] == 1
     assert calls[0]["kwargs"]["vad_filter"] is False
-    assert "Chrome" in calls[0]["kwargs"]["initial_prompt"]
+    # No default initial_prompt is sent (avoids hallucinations on quiet clips).
+    assert "initial_prompt" not in calls[0]["kwargs"]
 
     # Second instance with same model/device/compute reuses cached WhisperModel!
     rec2 = LocalWhisperSTT("small", language="pt")
@@ -394,7 +395,7 @@ def test_stt_language_passed_across_all_backends(monkeypatch):
         gm = GeminiTranscription("gemini-3.5-flash-lite", "k", "https://generativelanguage.googleapis.com/v1beta", language="pt-BR")
         assert asyncio.run(gm.transcribe(_tone(0.05, rate=16000), 16000)) == "ok"
         prompt_text = seen["gemini_body"]["contents"][0]["parts"][1]["text"]  # type: ignore[index]
-        assert "pt-BR" in prompt_text
+        assert "Portuguese" in prompt_text
     finally:
         asyncio.run(mock_client.aclose())
 
@@ -545,10 +546,11 @@ def test_local_live_voice_confirmation_and_wake_word_and_echo_guard():
         await agent._handle_utterance(_tone(1.5, rate=24000))
         assert sess.started == [("abre Configurações", None)]
 
-        # 3) TTS echo guard blocks quiet speaker echo & residual echoed transcript
+        # 3) TTS echo guard (active only when speak=True) blocks quiet speaker echo & residual echoed transcript
         sess.started.clear()
+        agent.speak = True
         agent.note_tts_text("Abrindo o Chrome agora")
-        # Quiet echo (~ -32 dBFS, below default -22 dBFS barge-in) should not even open VAD.
+        # Quiet echo (~ -33 dBFS, below default -30 dBFS barge-in) should not even open VAD.
         _speak(agent, amp=0.03)
         await asyncio.sleep(0.05)
         assert sess.started == []
@@ -591,10 +593,11 @@ def test_session_input_audio_end_guard_issue_200(monkeypatch):
             assert s.transcription is None and not s.audio
 
             # Start one transcription, then send overlapping audio + input.audio.end while busy.
-            await ws.send(HEADER.pack(2, 0, 1) + bytes(160))
+            voiced = b"\x00\x10\x00\xf0" * 40
+            await ws.send(HEADER.pack(2, 0, 1) + voiced)
             await ws_send(ws, "input.audio.end")
             await asyncio.wait_for(started.wait(), 1)
-            await ws.send(HEADER.pack(2, 0.1, 2) + bytes(160))
+            await ws.send(HEADER.pack(2, 0.1, 2) + voiced)
             await ws_send(ws, "input.audio.end")
             await asyncio.sleep(0.05)
             # Overlapping buffer was cleanly cleared and did not trigger a second transcribe.

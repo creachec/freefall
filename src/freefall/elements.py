@@ -12,6 +12,7 @@ to one target app; the client reads only that app's process. Elements whose
 centre is outside the frame are dropped here as well, so nothing the
 screenshot does not show reaches a model through the table.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -19,6 +20,7 @@ import difflib
 import re
 import time
 from collections.abc import Collection, Iterable
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -28,11 +30,29 @@ MAX_ELEMENTS = 150  # default prompt budget; the client sends at most this many
 MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
-TEXT_KEYS = ("title", "label", "placeholder", "id", "value")
+# help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
+# element without a name of its own; dialog: the title and text of the dialog,
+# sheet or alert around it. The safety gate reads all three.
+TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog")
 ACTIONABLE = {
-    "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXLink",
-    "AXDisclosureTriangle", "AXTab", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXCell", "AXRow",
-    "AXSlider", "AXIncrementor", "AXColorWell",
+    "AXButton",
+    "AXCheckBox",
+    "AXRadioButton",
+    "AXMenuItem",
+    "AXMenuButton",
+    "AXPopUpButton",
+    "AXLink",
+    "AXDisclosureTriangle",
+    "AXTab",
+    "AXTextField",
+    "AXTextArea",
+    "AXSearchField",
+    "AXComboBox",
+    "AXCell",
+    "AXRow",
+    "AXSlider",
+    "AXIncrementor",
+    "AXColorWell",
 }
 _STOPWORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "i", "in", "is", "it",
@@ -104,10 +124,14 @@ def _norm_title(value: Any) -> str:
 
 
 def _clean_text(v: Any) -> str | None:
-    """One line of printable text, capped; None when empty or not a string."""
+    """One line of printable text, capped; None when empty or not a string.
+    Format characters (zero-width space and joiners, soft hyphen, direction
+    marks) are dropped rather than spaced, so "Se\u200bnd" reads as Send for
+    the safety gate instead of "Se nd"."""
     if not isinstance(v, str):
         return None
-    s = " ".join("".join(ch if ch.isprintable() else " " for ch in v).split())
+    kept = (ch for ch in v if unicodedata.category(ch) != "Cf")
+    s = " ".join("".join(ch if ch.isprintable() else " " for ch in kept).split())
     return s[:MAX_TEXT] or None
 
 
@@ -245,7 +269,7 @@ class ElementTable:
     def state_text(self, limit: int = 40) -> str:
         """Names and values for a decision question ("App state ...")."""
         parts = []
-        for n, el in list(self.elements.items())[:limit]:
+        for el in list(self.elements.values())[:limit]:
             name, value = element_name(el), el.get("value")
             if not (name or value):
                 continue
@@ -320,7 +344,12 @@ class ElementStore:
         the table it names still holds for a newer frame."""
         if data.get("unchanged") is True:
             t, seq, frame = self.latest, data.get("frame_seq"), data.get("frame")
-            if t is not None and data.get("table") == t.table and _int(seq) is not None and frame == [t.width, t.height]:
+            if (
+                t is not None
+                and data.get("table") == t.table
+                and _int(seq) is not None
+                and frame == [t.width, t.height]
+            ):
                 t.frame_seq = max(t.frame_seq, seq)
                 self.received += 1
                 self._changed.set()

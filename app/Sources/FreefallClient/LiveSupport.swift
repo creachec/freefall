@@ -46,29 +46,87 @@ public enum AXSearch {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
-        var stack = root.allWindows
+        // Each node with the nearest named ancestor and the dialog text it
+        // inherits (ElementContext), for the brain's safety gate.
+        var stack = root.allWindows.map { ($0, "", "") }
         var seen = 0
-        while let n = stack.popLast(), seen < maxNodes, out.count < limit {
+        while let (n, ancestor, dialog) = stack.popLast(), seen < maxNodes, out.count < limit {
             seen += 1
-            let role = n.role
-            if isSecure(role: role, subrole: n.subrole) { continue }  // and nothing under it
+            let role = n.role, subrole = n.subrole
+            if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
+            let title = n.title, label = n.label
             if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
-                let title = n.title, label = n.label, id = n.identifier
+                let id = n.identifier
                 let placeholder = n.string("AXPlaceholderValue") ?? ""
+                let help = String((n.string(kAXHelpAttribute) ?? "").prefix(ElementContext.nameLimit))
                 let value = String((n.value ?? "").prefix(120))
-                if !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty) {
+                let named = !(title.isEmpty && label.isEmpty && id.isEmpty && placeholder.isEmpty && value.isEmpty)
+                if named || ElementContext.listsUnnamed(pressable: AXNode.pressRoles.contains(role), help: help, ancestor: ancestor) {
+                    let unnamed = title.isEmpty && label.isEmpty && placeholder.isEmpty && help.isEmpty && id.isEmpty
                     out.append((n, AXElementInfo(role: role, title: title.nilIfEmpty, label: label.nilIfEmpty, placeholder: placeholder.nilIfEmpty,
                                                  id: id.nilIfEmpty, value: value.nilIfEmpty,
-                                                 x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y))))
+                                                 x: p0.x, y: p0.y, w: max(1, p1.x - p0.x), h: max(1, p1.y - p0.y),
+                                                 help: help.nilIfEmpty, ancestor: unnamed ? ancestor.nilIfEmpty : nil,
+                                                 dialog: dialog.nilIfEmpty)))
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
-            if !AXNode.textRoles.contains(role) { stack.append(contentsOf: n.children.reversed()) }
+            if !AXNode.textRoles.contains(role) {
+                let own = title.isEmpty ? label : title
+                let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
+                let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
+                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog) })
+            }
         }
         return (a.localizedName, out)
+    }
+
+    /// A dialog's title and the text in it (static texts, a bounded walk,
+    /// never under a password field), for the gate: "Delete “Report 12”?
+    /// This cannot be undone."
+    static func dialogText(_ d: AXNode, title: String, maxNodes: Int = 80) -> String {
+        var texts: [String] = []
+        var stack = d.children.reversed() as [AXNode]
+        var seen = 0
+        while let n = stack.popLast(), seen < maxNodes {
+            seen += 1
+            let role = n.role
+            if isSecure(role: role, subrole: n.subrole) { continue }
+            if role == "AXStaticText", let v = n.value, !v.isEmpty { texts.append(v) }
+            stack.append(contentsOf: n.children.reversed())
+        }
+        return ElementContext.dialogText(title: title, texts: texts)
+    }
+
+    /// The focused element of the app AX may read (`app(target:bound:)`):
+    /// its role, name (title, description, placeholder, help, else its
+    /// nearest named ancestor) and the dialog around it. Never a value.
+    /// Call it off the main thread: an app that hangs answers late.
+    public static func focus(of a: NSRunningApplication?) -> (role: String, title: String, context: String)? {
+        guard let a else { return nil }
+        let root = AXNode.application(pid: a.processIdentifier)
+        AXUIElementSetMessagingTimeout(root.element, 0.1)
+        guard let f = root.focused else { return nil }
+        let role = isSecure(role: f.role, subrole: f.subrole) ? "AXSecureTextField" : f.role
+        var title = ElementContext.name(title: f.title, label: f.label, placeholder: f.string("AXPlaceholderValue") ?? "",
+                                        help: f.string(kAXHelpAttribute) ?? "")
+        var context = ""
+        var p = f.parent
+        var depth = 0
+        while let n = p, depth < 12, n.role != "AXApplication" {
+            depth += 1
+            let own = n.title.isEmpty ? n.label : n.title
+            if title.isEmpty, n.role != "AXWindow", !own.isEmpty { title = String(own.prefix(ElementContext.nameLimit)) }
+            if context.isEmpty, ElementContext.isDialog(role: n.role, subrole: n.subrole, title: own) {
+                context = dialogText(n, title: own)
+            }
+            if !title.isEmpty && !context.isEmpty { break }
+            p = n.parent
+        }
+        return (role, title, context)
     }
 
     /// The app's on-screen window rectangles in frame pixels (the same

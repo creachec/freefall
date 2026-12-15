@@ -6,6 +6,7 @@
 
 This is the same channel the MCP server uses (~/.freefall/control-<port>.sock).
 """
+
 import json
 import os
 import socket

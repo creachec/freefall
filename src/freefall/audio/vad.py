@@ -1,4 +1,5 @@
 """Energy VAD with adaptive noise floor and hangover. Pure Python."""
+
 from __future__ import annotations
 
 import array
@@ -60,7 +61,7 @@ class EnergyVAD:
         db = rms_dbfs(pcm)
         voiced = db > max(self.min_db, self.noise_db + self.margin_db)
         if not voiced and not self._active:
-            self.noise_db = 0.95 * self.noise_db + 0.05 * db
+            self.noise_db = min(0.95 * self.noise_db + 0.05 * db, -48.0)
         out: list[VADEvent] = []
         if not self._active:
             self._voiced_samples = self._voiced_samples + samples if voiced else 0

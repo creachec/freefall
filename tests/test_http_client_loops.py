@@ -4,6 +4,7 @@
 The CLI can use several `asyncio.run()` blocks in one process, and other
 callers may keep more than one event loop alive at a time.
 """
+
 import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -108,6 +109,7 @@ def test_pooled_client_is_not_reused_across_event_loops():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{server.server_address[1]}/v1/chat"
     try:
+
         async def call():
             return await post_json(url, headers={}, payload={"q": 1})
 

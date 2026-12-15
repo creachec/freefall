@@ -54,6 +54,8 @@ pub enum HudUpdate {
     ModeChanged(Mode),
     Transcript { role: String, text: String },
     Say(String),
+    AnswerShow(String),
+    AnswerClear,
     ConfirmShow(ConfirmView),
     ConfirmClear,
     InkAdd(InkDrawItem),
@@ -62,13 +64,16 @@ pub enum HudUpdate {
     Shutdown,
 }
 
-/// Actions sent back from the HUD buttons, quick-text box, or System Tray menu.
+/// Actions sent back from the HUD buttons, Answer Card, quick-text box, or System Tray menu.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HudAction {
     ToggleLive,
     StopNow,
     SubmitText(String),
     ConfirmReply { confirm_id: String, approved: bool },
+    CopyAnswer(String),
+    InsertAnswer(String),
+    DismissAnswer,
     SwitchMode(Mode),
     Quit,
 }

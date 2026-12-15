@@ -204,6 +204,8 @@ struct PillContent: View {
 /// Owns the overlay windows and steps the model at 60 Hz.
 public final class OverlayController {
     public let model: BuddyModel
+    /// The drawing layer: shapes, ink and the answer card (DrawOverlay.swift).
+    public let drawing = DrawOverlayController()
     var panels: [OverlayPanel] = []
     var timer: Timer?
     var observer: NSObjectProtocol?
@@ -213,6 +215,7 @@ public final class OverlayController {
     }
 
     public func show() {
+        drawing.show()
         rebuild()
         timer?.invalidate()
         let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step() }
@@ -221,7 +224,10 @@ public final class OverlayController {
         if observer == nil {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-            ) { [weak self] _ in self?.rebuild() }
+            ) { [weak self] _ in
+                self?.drawing.rebuild()
+                self?.rebuild()
+            }
         }
     }
 
@@ -230,6 +236,7 @@ public final class OverlayController {
         timer = nil
         panels.forEach { $0.orderOut(nil) }
         OwnWindows.setTakingClicks([])
+        drawing.hide()
     }
 
     /// Let the model see Freefall: include the overlay in screen capture.
@@ -265,6 +272,7 @@ public final class OverlayController {
     func step() {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
+        drawing.step(pointer: pointer, now: model.pose.time)
         // Clicks pass through except over a pill.
         let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
         // The pill takes clicks once the pointer reaches it, so drive mode

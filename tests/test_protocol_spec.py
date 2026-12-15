@@ -13,7 +13,6 @@ import ast
 import asyncio
 import json
 import re
-import sys
 from io import BytesIO
 from pathlib import Path
 
@@ -101,8 +100,17 @@ def test_bad_frames_are_rejected():
     assert errors(envelope("session.create", {"mode": "turbo", "modes": []}))
     assert errors(envelope("computer.commands", {"cmds": [{"line": "click 1 2"}]}))  # no cmd_id
     assert errors({"type": "say", "data": {"text": "hi"}})  # brain frames carry id, session, ts
-    assert errors(envelope("ax.elements", {"table": "t", "frame_seq": 1, "frame": [1, 1],
-                                           "elements": [{"role": "button", "x": 0, "y": 0, "w": 1, "h": 1}] * 151}))
+    assert errors(
+        envelope(
+            "ax.elements",
+            {
+                "table": "t",
+                "frame_seq": 1,
+                "frame": [1, 1],
+                "elements": [{"role": "button", "x": 0, "y": 0, "w": 1, "h": 1}] * 151,
+            },
+        )
+    )
     assert errors({"type": "unknown.event", "data": {}})
 
 
@@ -207,8 +215,10 @@ async def drive(s: Session, ws: FakeWS, sent: list, done) -> None:
             ev = await ws.queue.get()
             d = ev["data"]
             if ev["type"] == "computer.commands":
-                results = [dict(cmd_id=c["cmd_id"], ok=True, at=1.0, observed={"via": "dry-run", "planned": []})
-                           for c in d["cmds"]]
+                results = [
+                    dict(cmd_id=c["cmd_id"], ok=True, at=1.0, observed={"via": "dry-run", "planned": []})
+                    for c in d["cmds"]
+                ]
                 await client_says(s, "computer.command.results", sent, results=results)
             elif ev["type"] == "confirm.request":
                 await client_says(s, "confirm.reply", sent, confirm_id=d["confirm_id"], approved=False)
@@ -218,7 +228,38 @@ async def drive(s: Session, ws: FakeWS, sent: list, done) -> None:
                 return
 
 
-def test_every_frame_of_a_fake_dry_run_session_validates():
+# A deleting combo the session's own gate confirms: cmd+delete (Move to
+# Trash) under the macOS key names; on a Windows brain `delete` is forward
+# delete, and Shift+Delete (permanent delete) is the one that asks.
+DELETING_COMBOS = ("press cmd+delete", "press shift+del")
+
+
+def confirmed_combo(session) -> str:
+    from freefall.commands import parse_line
+    from freefall.server.dispatch import WireGate
+
+    gate = WireGate(session, None)
+    for line in DELETING_COMBOS:
+        verdict = gate.rule_check(parse_line(line))
+        if verdict is not None and verdict.action == "confirm":
+            return line
+    raise AssertionError(f"the gate confirms none of {DELETING_COMBOS} on {gate.platform}")
+
+
+@pytest.mark.parametrize("brain_os", ["darwin", "win32"])
+def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
+    # Both key-name rules run on every host: the Windows one as a brain on
+    # Windows sees it (key names and the gate follow the brain's OS when the
+    # client names no platform).
+    from types import SimpleNamespace
+
+    from freefall import platforms
+    from freefall.act import keys
+
+    for module in (keys, platforms):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform=brain_os))
+    used = []
+
     async def run():
         ws = FakeWS()
         s = Session(Config(provider="fake:demo", decider="fake", stt="fake:search"), ws)
@@ -227,30 +268,48 @@ def test_every_frame_of_a_fake_dry_run_session_validates():
         assert not errors(envelope("session.create", create))
         await s.create(create)
         s.media(HEADER.pack(1, 0.5, 17) + jpeg())
-        await client_says(s, "media.frame.meta", sent, seq=17, width=128, height=96, display=1, scale=2.0,
-                          changed_rect=[])
+        await client_says(
+            s, "media.frame.meta", sent, seq=17, width=128, height=96, display=1, scale=2.0, changed_rect=[]
+        )
         await client_says(s, "client.state", sent, held=[], frontmost_app=None, pointer={"x": 10, "y": 10})
         await client_says(s, "input.text.append", sent, text="show me a dry run")
         await drive(s, ws, sent, lambda ev: ev["type"] == "task.updated" and ev["data"]["state"] in ("done", "stopped"))
         # A gated action in background mode for a target-bound client: confirm.request, then denial.
         # (Deleting asks; holding keys no longer does.)
         s.mode, s.modes, s.target_app = "background", {"dry-run", "background"}, "FixtureApp"
-        delete = "press shift+delete" if sys.platform == "win32" else "press cmd+delete"
-        work = asyncio.create_task(s.call("act", lines=[delete]))
+        used.append(confirmed_combo(s))
+        work = asyncio.create_task(s.call("act", lines=[used[-1]]))
         await drive(s, ws, sent, lambda ev: ev["type"] == "confirm.request")
         await asyncio.wait_for(work, 15)
-        await client_says(s, "ax.elements", sent, table="t1", frame_seq=17, frame=[128, 96],
-                          elements=[{"n": 1, "role": "button", "title": "Search", "x": 10, "y": 10, "w": 20, "h": 10}])
+        await client_says(
+            s,
+            "ax.elements",
+            sent,
+            table="t1",
+            frame_seq=17,
+            frame=[128, 96],
+            elements=[{"n": 1, "role": "button", "title": "Search", "x": 10, "y": 10, "w": 20, "h": 10}],
+        )
         await client_says(s, "computer.input.nack", sent, scope="escape", cmd_ids=[], released=[])
         await s.close()
         return ws.text
 
     frames = asyncio.run(run())
     kinds = {f["type"] for f in frames}
-    assert {"session.created", "computer.label.updated", "computer.commands", "task.updated", "say",
-            "computer.safety.started", "computer.safety.finished", "clock.report", "confirm.request"} <= kinds
+    assert {
+        "session.created",
+        "computer.label.updated",
+        "computer.commands",
+        "task.updated",
+        "say",
+        "computer.safety.started",
+        "computer.safety.finished",
+        "clock.report",
+        "confirm.request",
+    } <= kinds
     bad = [(f["type"], errors(f)) for f in frames if errors(f)]
     assert not bad, bad
+    assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used
 
 
 # ------------------------------------------------------------------ Swift client (static)
@@ -262,7 +321,7 @@ def swift_source() -> str:
 
 
 def swift_event_names(src: str) -> dict[str, set[str]]:
-    body = src[src.index("public enum EventType"):]
+    body = src[src.index("public enum EventType") :]
     body = body[: body.index("\n}")]
     out = {C2B: set(), B2C: set()}
     direction = None
@@ -310,8 +369,16 @@ def swift_structs(src: str) -> dict[str, dict[str, tuple[str, bool]]]:
     return out
 
 
-SWIFT_JSON = {"String": "string", "Bool": "boolean", "Double": "number", "Int": "integer", "UInt32": "integer",
-              "Int64": "integer", "NackScope": "string", "JSONValue": None}
+SWIFT_JSON = {
+    "String": "string",
+    "Bool": "boolean",
+    "Double": "number",
+    "Int": "integer",
+    "UInt32": "integer",
+    "Int64": "integer",
+    "NackScope": "string",
+    "JSONValue": None,
+}
 
 
 def spec_types(prop: dict) -> set[str] | None:

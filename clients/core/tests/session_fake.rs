@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use freefall_client_core::fakes::SpeechCall::{Speak, Stop};
 use freefall_client_core::fakes::{self, FakeHandles, FakeSpeech, SpeechCalls};
+use freefall_client_core::lines::DrawCommand;
 use freefall_client_core::media;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
@@ -13,7 +14,10 @@ use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pai
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
 
-const APP: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
+const APP: TargetBinding = TargetBinding {
+    pid: 4242,
+    start_time: 1,
+};
 const T: Duration = Duration::from_millis(200);
 
 struct Brain(MemTransport);
@@ -53,7 +57,11 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = mode;
     if private {
-        cfg.scope = CaptureScope::Private { display: 1, binding: APP, name: "FixtureApp".into() };
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
     }
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
@@ -67,11 +75,21 @@ fn session(mode: Mode, private: bool) -> (Client<MemTransport>, Brain, FakeHandl
 fn command(brain: &mut Brain, c: &mut Client<MemTransport>, cmds: Value) -> Vec<Value> {
     brain.say("computer.commands", json!({ "cmds": cmds }));
     c.pump(T).unwrap();
-    brain.expect("computer.command.results")["results"].as_array().unwrap().clone()
+    brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 fn button(title: &str, rect: [i64; 4], enabled: bool) -> AxNode {
-    AxNode { role: "button".into(), title: Some(title.into()), enabled, owner: Some(APP), rect, ..Default::default() }
+    AxNode {
+        role: "button".into(),
+        title: Some(title.into()),
+        enabled,
+        owner: Some(APP),
+        rect,
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -82,16 +100,23 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
     let meta = brain.expect("media.frame.meta");
     assert_eq!((meta["width"].clone(), meta.get("region")), (json!(1280), None));
     assert!(brain.idle(), "no element table without a bound target");
-    let r = command(&mut brain, &mut c, json!([
-        {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c2", "line": "type \"hello\"", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c3", "line": "say \"hi\"", "frame_seq": 1, "mode": "dry-run"},
-        {"cmd_id": "c4", "line": "click 640 360", "frame_seq": 99, "mode": "dry-run"},
-        {"cmd_id": "c5", "line": "click 640 360", "frame_seq": 1, "mode": "drive"},
-        {"cmd_id": "c6", "line": "press #1", "frame_seq": 1, "mode": "dry-run", "element": {"table": "t1", "n": 1}},
-    ]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "click 640 360", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c2", "line": "type \"hello\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c3", "line": "say \"hi\"", "frame_seq": 1, "mode": "dry-run"},
+            {"cmd_id": "c4", "line": "click 640 360", "frame_seq": 99, "mode": "dry-run"},
+            {"cmd_id": "c5", "line": "click 640 360", "frame_seq": 1, "mode": "drive"},
+            {"cmd_id": "c6", "line": "press #1", "frame_seq": 1, "mode": "dry-run", "element": {"table": "t1", "n": 1}},
+        ]),
+    );
     assert_eq!(r[0]["observed"]["via"], json!("dry-run"));
-    assert_eq!(r[0]["observed"]["planned"], json!(["mouse_move 640.5 360.5", "mouse_down left", "mouse_up left"]));
+    assert_eq!(
+        r[0]["observed"]["planned"],
+        json!(["mouse_move 640.5 360.5", "mouse_down left", "mouse_up left"])
+    );
     assert_eq!(r[1]["observed"]["planned"], json!(["unicode 5 chars"]));
     assert_eq!(r[2]["observed"]["via"], json!("noop"));
     assert_eq!(r[3]["error"], json!("no_frame_mapping"));
@@ -105,19 +130,31 @@ fn full_screen_dry_run_plans_and_posts_nothing() {
 fn confirmations_are_denied_and_queries_never_read_other_apps() {
     let (mut c, mut brain, h) = session(Mode::DryRun, false);
     assert_eq!(c.cfg.confirm, ConfirmPolicy::Deny);
-    brain.say("confirm.request", json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
     c.pump(T).unwrap();
-    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k1", "approved": false}));
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": false})
+    );
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
-    assert_eq!(brain.expect("ax.result"), json!({"query_id": "q1", "app": null, "elements": []}));
+    assert_eq!(
+        brain.expect("ax.result"),
+        json!({"query_id": "q1", "app": null, "elements": []})
+    );
     assert!(h.ax_reads.borrow().is_empty());
 }
 
 #[test]
 fn private_background_session_acts_on_the_target_without_the_pointer() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
-    h.tree.borrow_mut().extend([button("Search", [600, 300, 80, 30], true), button("Later", [100, 100, 80, 30], false)]);
+    h.tree.borrow_mut().extend([
+        button("Search", [600, 300, 80, 30], true),
+        button("Later", [100, 100, 80, 30], false),
+    ]);
     assert!(c.capture_once().unwrap());
     brain.expect("media");
     let meta = brain.expect("media.frame.meta");
@@ -133,13 +170,17 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(brain.expect("ax.elements")["unchanged"], json!(true));
 
     let el = |n| json!({"table": "t1", "n": n});
-    let r = command(&mut brain, &mut c, json!([
-        {"cmd_id": "c1", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
-        {"cmd_id": "c2", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
-        {"cmd_id": "c3", "line": "press #2", "frame_seq": 2, "mode": "background", "element": el(2)},
-        {"cmd_id": "c4", "line": "press #1", "frame_seq": 2, "mode": "background", "element": {"table": "t9", "n": 1}},
-        {"cmd_id": "c5", "line": "click 10 10", "frame_seq": 2, "mode": "background"},
-    ]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c2", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c3", "line": "press #2", "frame_seq": 2, "mode": "background", "element": el(2)},
+            {"cmd_id": "c4", "line": "press #1", "frame_seq": 2, "mode": "background", "element": {"table": "t9", "n": 1}},
+            {"cmd_id": "c5", "line": "click 10 10", "frame_seq": 2, "mode": "background"},
+        ]),
+    );
     assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
     assert_eq!(r[1]["observed"]["via"], json!("ax-insert"));
     assert_eq!(r[2]["error"], json!("element_disabled"));
@@ -150,7 +191,11 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
 
     // The element moved: the old table no longer holds.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
-    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]),
+    );
     assert_eq!(r[0]["error"], json!("stale_target"));
     // Queries answer with the target's elements only.
     brain.say("ax.query", json!({"query_id": "q1"}));
@@ -180,15 +225,287 @@ fn escape_twice_nacks_and_stops_every_later_command() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     c.capture_once().unwrap();
     while !brain.idle() {}
-    let esc = |t| UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t };
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
     assert_eq!(c.on_user_event(esc(1.4)).unwrap(), Decision::KillAll);
-    assert_eq!(brain.expect("computer.input.nack"), json!({"scope": "escape", "cmd_ids": [], "released": []}));
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "escape", "cmd_ids": [], "released": []})
+    );
     assert!(c.stopped());
-    let r = command(&mut brain, &mut c, json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]));
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "background"}]),
+    );
     assert_eq!(r[0]["ok"], json!(false));
     assert!(h.posted.borrow().is_empty());
     assert!(!c.capture_once().unwrap());
+}
+
+#[test]
+fn guide_mode_refuses_every_acting_command_and_posts_nothing() {
+    let (mut c, mut brain, h) = session(Mode::Guide, true);
+    h.tree.borrow_mut().push(button("Search", [600, 300, 80, 30], true));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let el = json!({"table": "t1", "n": 1});
+    // A brain (buggy or compromised) sending acting lines in guide: every one refused here.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c1", "line": "click 10 10", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c2", "line": "press return", "frame_seq": 1},
+            {"cmd_id": "c3", "line": "type \"hi\"", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c4", "line": "press #1", "frame_seq": 1, "mode": "guide", "element": el},
+            {"cmd_id": "c5", "line": "focus #1", "frame_seq": 1, "mode": "guide", "element": el},
+            {"cmd_id": "c6", "line": "scroll 10 10 0 3", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c7", "line": "say \"It is the blue button\"", "frame_seq": 1, "mode": "guide"},
+            {"cmd_id": "c8", "line": "answer \"Resumo na tela\"", "frame_seq": 1, "mode": "guide"},
+        ]),
+    );
+    for res in &r[..6] {
+        assert_eq!(res["ok"], json!(false), "{res}");
+        assert_eq!(res["error"], json!("bad_command: guide mode never acts"), "{res}");
+    }
+    assert_eq!(r[6]["observed"]["via"], json!("noop"), "say is not input");
+    assert_eq!(r[7]["observed"]["via"], json!("overlay"), "answer works in guide");
+    assert_eq!(
+        c.drain_draws(),
+        vec![DrawCommand::Answer {
+            text: "Resumo na tela".into()
+        }]
+    );
+    assert!(h.posted.borrow().is_empty(), "nothing posted in guide");
+    assert!(h.acted.borrow().is_empty(), "no accessibility action in guide");
+}
+
+#[test]
+fn session_create_carries_the_platform() {
+    let (client_end, brain_end) = mem_pair();
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(
+        ClientConfig::new("freefall-windows/0.1"),
+        client_end,
+        fakes::backends(None).0,
+    );
+    c.start(Duration::from_secs(1)).unwrap();
+    assert_eq!(brain.expect("session.create")["platform"], json!("windows"));
+    let (_, mut brain2) = {
+        let (client_end, brain_end) = mem_pair();
+        let mut b = Brain(brain_end);
+        b.say("session.created", json!({"session": "s_2", "brain": "freefall/0.2"}));
+        let mut c = Client::new(
+            ClientConfig::new("freefall-test/0.1"),
+            client_end,
+            fakes::backends(None).0,
+        );
+        c.start(Duration::from_secs(1)).unwrap();
+        (c, b)
+    };
+    assert_eq!(
+        brain2.expect("session.create").get("platform"),
+        None,
+        "absent means macos"
+    );
+}
+
+fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, handles) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    (c, brain, handles)
+}
+
+fn cmd(id: &str, line: &str) -> Value {
+    json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"})
+}
+
+/// A monitor that hands out one batch of user events per poll, in order.
+fn monitor(polls: Vec<Vec<UserEvent>>) -> Box<dyn FnMut() -> Vec<UserEvent>> {
+    let mut polls = polls.into_iter();
+    Box::new(move || polls.next().unwrap_or_default())
+}
+
+const CLICK: UserEvent = UserEvent {
+    kind: UserEventKind::MouseDown,
+    tag: 0,
+    t: 1.0,
+};
+
+fn esc(t: f64) -> UserEvent {
+    UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    }
+}
+
+#[test]
+fn escape_twice_releases_what_the_agent_holds() {
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "hold control"), cmd("c2", "hold mouse")]),
+    );
+    assert!(r.iter().all(|r| r["ok"] == json!(true)), "{r:?}");
+    assert_eq!(h.held.borrow().names(), ["control", "mouse_left"]);
+    c.on_user_event(esc(1.0)).unwrap();
+    // The first Esc while the agent holds keys is already a takeover: it lets go.
+    let first = brain.expect("computer.input.nack");
+    assert_eq!(first["scope"], json!("user-input"));
+    assert_eq!(first["released"], json!(["control", "mouse_left"]));
+    assert_eq!(c.on_user_event(esc(1.3)).unwrap(), Decision::KillAll);
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("escape"));
+    assert!(h.held.borrow().is_empty());
+    let posted = h.posted.borrow();
+    let tail: Vec<String> = posted.iter().rev().take(2).map(|(_, e)| e.to_string()).collect();
+    assert_eq!(
+        tail,
+        ["key_up control", "mouse_up left"],
+        "button up, then the key, actually posted"
+    );
+}
+
+#[test]
+fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
+    let (mut c, mut brain, h) = drive_session();
+    // Nothing before c1; the user clicks before c2.
+    c.set_user_monitor(monitor(vec![vec![], vec![CLICK]]));
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "hold shift"), cmd("c2", "press a"), cmd("c3", "press b")]}),
+    );
+    c.pump(T).unwrap();
+    let nack = brain.expect("computer.input.nack");
+    assert_eq!(
+        nack,
+        json!({"scope": "user-input", "cmd_ids": ["c2", "c3"], "released": ["shift"]})
+    );
+    let results = brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(results[0]["ok"], json!(true));
+    for r in &results[1..] {
+        assert_eq!(r["error"], json!("bad_command: interrupted by the user"));
+    }
+    let keys: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(
+        keys,
+        ["key_down shift", "key_up shift"],
+        "c2 and c3 never posted, shift let go"
+    );
+}
+
+#[test]
+fn escape_twice_mid_batch_stops_before_the_next_command_in_any_mode() {
+    // Background: takeover is off, Esc twice still stops the batch at once.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    c.set_user_monitor(monitor(vec![vec![], vec![esc(1.0), esc(1.2)]]));
+    let bg = |id: &str, n: u32| json!({"cmd_id": id, "line": format!("click {n} {n}"), "frame_seq": 1, "mode": "background"});
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [bg("c1", 10), bg("c2", 20), bg("c3", 30)]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "escape", "cmd_ids": ["c2", "c3"], "released": []})
+    );
+    let results = brain.expect("computer.command.results")["results"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        results.iter().map(|r| r["ok"].as_bool().unwrap()).collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    assert!(c.stopped());
+    assert_eq!(h.posted.borrow().len(), 3, "only c1's move, down and up");
+    // Every later batch is refused.
+    let r = command(&mut brain, &mut c, json!([bg("c4", 40)]));
+    assert_eq!(r[0]["error"], json!("bad_command: stopped by the user"));
+    assert_eq!(h.posted.borrow().len(), 3);
+}
+
+#[test]
+fn the_runner_loop_sees_takeover_while_the_agent_holds_a_key() {
+    // Between brain messages nothing is in flight; a held key still makes the agent busy.
+    let (mut c, mut brain, h) = drive_session();
+    command(&mut brain, &mut c, json!([cmd("c1", "hold control")]));
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Interrupt);
+    assert_eq!(brain.expect("computer.input.nack")["released"], json!(["control"]));
+    assert!(h.held.borrow().is_empty());
+    // Nothing held, nothing in flight: a click is the user's own business.
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+}
+
+#[test]
+fn background_mode_never_takes_over_but_esc_twice_still_stops() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.capture_once().unwrap();
+    while !brain.idle() {}
+    c.set_user_monitor(monitor(vec![vec![], vec![CLICK], vec![CLICK]]));
+    let bg = |id: &str, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "background"});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([bg("c1", "click 10 10"), bg("c2", "click 20 20")]),
+    );
+    assert!(
+        r.iter().all(|r| r["ok"] == json!(true)),
+        "the user keeps working elsewhere: {r:?}"
+    );
+    assert_eq!(h.posted.borrow().len(), 6);
+    c.set_user_monitor(monitor(vec![vec![esc(2.0), esc(2.2)]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+}
+
+#[test]
+fn a_failed_post_releases_and_so_do_release_all_and_exit() {
+    let (mut c, mut brain, h) = drive_session();
+    // Windows cuts the post short after the first event of `press control+c`.
+    *h.fail_after.borrow_mut() = Some(1);
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "press control+c")]));
+    assert_eq!(r[0]["ok"], json!(false));
+    assert!(h.held.borrow().is_empty(), "control was let go");
+    assert!(
+        h.released.borrow().contains(&vec!["control".to_string()]),
+        "{:?}",
+        h.released.borrow()
+    );
+    assert_eq!(h.posted.borrow().last().unwrap().1.to_string(), "key_up control");
+    // `release all` lets go of everything.
+    command(&mut brain, &mut c, json!([cmd("c2", "hold shift")]));
+    let r = command(&mut brain, &mut c, json!([cmd("c3", "release all")]));
+    assert_eq!(r[0]["observed"]["released"], json!(["shift"]));
+    // Exit (or an error unwinding the client) lets go too.
+    command(&mut brain, &mut c, json!([cmd("c4", "hold option")]));
+    drop(c);
+    assert_eq!(h.released.borrow().last().unwrap(), &vec!["option".to_string()]);
+    assert!(h.held.borrow().is_empty());
 }
 
 #[test]
@@ -201,7 +518,10 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(r[0]["error"], json!("bad_command: this client cannot open apps or folders yet"));
+    assert_eq!(
+        r[0]["error"],
+        json!("bad_command: this client cannot open apps or folders yet")
+    );
     assert!(h.posted.borrow().is_empty());
 }
 
@@ -360,25 +680,6 @@ fn no_voice_or_a_failed_line_never_loses_text_or_ends_the_session() {
 }
 
 #[test]
-fn guide_mode_refuses_input_but_allows_non_input_commands() {
-    let (mut c, mut brain, h) = session(Mode::Guide, false);
-    assert!(c.capture_once().unwrap());
-    while !brain.idle() {}
-    let r = command(&mut brain, &mut c, json!([
-        {"cmd_id": "c1", "line": "say \"Olhe aqui\"", "frame_seq": 1, "mode": "guide"},
-        {"cmd_id": "c2", "line": "click 100 100", "frame_seq": 1, "mode": "guide"},
-        {"cmd_id": "c3", "line": "open \"Notepad\"", "frame_seq": 1, "mode": "guide"},
-    ]));
-    assert_eq!(r[0]["ok"], json!(true));
-    assert_eq!(r[0]["observed"]["via"], json!("noop"));
-    assert_eq!(r[1]["ok"], json!(false));
-    assert_eq!(r[1]["error"], json!("bad_command: guide mode never posts input"));
-    assert_eq!(r[2]["ok"], json!(false));
-    assert_eq!(r[2]["error"], json!("bad_command: guide mode never posts input"));
-    assert!(h.posted.borrow().is_empty());
-}
-
-#[test]
 fn interactive_confirm_waits_for_explicit_reply() {
     let (client_end, brain_end) = mem_pair();
     let (backends, _) = fakes::backends(None);
@@ -390,12 +691,49 @@ fn interactive_confirm_waits_for_explicit_reply() {
     c.start(Duration::from_secs(1)).unwrap();
     brain.expect("session.create");
 
-    brain.say("confirm.request", json!({"confirm_id": "k9", "cmd_id": "c9", "summary": "enviar", "countdown_s": 60}));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k9", "cmd_id": "c9", "summary": "enviar", "countdown_s": 60}),
+    );
     let ev = c.pump(T).unwrap();
     assert!(matches!(ev, Some(BrainEvent::ConfirmRequest(r)) if r.confirm_id == "k9"));
     assert!(brain.idle(), "interactive confirm must not auto-reply");
     c.reply_confirm("k9", true).unwrap();
-    assert_eq!(brain.expect("confirm.reply"), json!({"confirm_id": "k9", "approved": true}));
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k9", "approved": true})
+    );
+}
+
+#[test]
+fn silent_live_and_draw_capabilities_and_events() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, _) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.live_capable = true;
+    cfg.draw_capable = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    let create = brain.expect("session.create");
+    let caps = create["capabilities"].as_array().unwrap();
+    assert!(caps.contains(&json!("live")));
+    assert!(caps.contains(&json!("draw")));
+    assert!(
+        !caps.contains(&json!("voice.out")),
+        "silent mode must not advertise voice.out"
+    );
+
+    c.start_live(Some("local"), false).unwrap();
+    assert_eq!(
+        brain.expect("live.start"),
+        json!({"provider": "local", "speak": false})
+    );
+    c.send_answer_insert("Texto gerado").unwrap();
+    assert_eq!(brain.expect("answer.insert"), json!({"text": "Texto gerado"}));
+    c.send_draw_event("cleared", vec![], "user").unwrap();
+    assert_eq!(brain.expect("draw.event"), json!({"kind": "cleared", "by": "user"}));
 }
 
 #[test]
@@ -434,19 +772,28 @@ fn live_audio_voice_out_and_clear_stop_recovery() {
     assert!(caps.contains(&json!("voice.out")));
 
     // Outbound live control + audio streaming
-    c.start_live(Some("local")).unwrap();
-    assert_eq!(brain.expect("live.start"), json!({"provider": "local"}));
+    c.start_live(Some("local"), true).unwrap();
+    assert_eq!(brain.expect("live.start"), json!({"provider": "local", "speak": true}));
     c.send_audio_chunk(&[1, 2, 3, 4]).unwrap();
     assert_eq!(brain.expect("media"), json!({"kind": 2, "seq": 1}));
     c.send_audio_end(Some(Point { x: 10.0, y: 20.0 })).unwrap();
-    assert_eq!(brain.expect("input.audio.end"), json!({"pointer": {"x": 10.0, "y": 20.0}}));
+    assert_eq!(
+        brain.expect("input.audio.end"),
+        json!({"pointer": {"x": 10.0, "y": 20.0}})
+    );
 
     // Inbound VoiceOut binary frame + interruption flush + live.state(on=false) flush
-    brain.0.send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[9, 8, 7, 6])).unwrap();
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[9, 8, 7, 6]))
+        .unwrap();
     assert_eq!(c.pump(Duration::ZERO).unwrap(), None);
     assert_eq!(*chunks.borrow(), vec![vec![9, 8, 7, 6]]);
 
-    brain.say("live.activity", json!({"who": "agent", "active": false, "interrupted": true}));
+    brain.say(
+        "live.activity",
+        json!({"who": "agent", "active": false, "interrupted": true}),
+    );
     c.pump(T).unwrap();
     assert_eq!(*flushes.borrow(), 1);
 
@@ -455,7 +802,11 @@ fn live_audio_voice_out_and_clear_stop_recovery() {
     assert_eq!(*flushes.borrow(), 2);
 
     // Double-Esc kill latch and clear_stop recovery for daemon mode
-    let esc = |t| UserEvent { kind: UserEventKind::KeyDown { escape: true }, tag: 0, t };
+    let esc = |t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    };
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
     assert_eq!(c.on_user_event(esc(1.2)).unwrap(), Decision::KillAll);
     brain.expect("computer.input.nack");

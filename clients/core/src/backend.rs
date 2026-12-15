@@ -75,11 +75,24 @@ pub trait Input {
     fn name(&self) -> &'static str;
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
-    fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
-    /// Release any keys or mouse buttons currently held by the agent (on
-    /// Esc twice, user takeover, or session drop). Returns released names.
-    fn release_all(&mut self) -> Vec<String> {
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String>;
+    /// Keys and buttons the agent holds down now (`plan::Held::names`). A
+    /// backend that posts system input tracks them, leaves them out of its
+    /// "user holds a modifier" check, and lets go of them in `release_all`.
+    fn held(&self) -> Vec<String> {
         Vec::new()
+    }
+    /// Let go of everything the agent holds; returns what was released. The
+    /// session calls it on Esc twice, user takeover, a failed post, `release
+    /// all` and exit. A backend whose post fails part way through also
+    /// releases before returning the error.
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
     /// Open an app, known folder, or safe http(s) URL. Returns `observed.via`.
     fn open(&mut self, _target: &str, _mode: Mode) -> Result<&'static str, String> {

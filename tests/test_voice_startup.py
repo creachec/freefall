@@ -50,3 +50,64 @@ def test_cancelling_voice_startup_stops_the_audio_worker(monkeypatch):
             await asyncio.gather(brain._voice_task, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+class BrokenSTT:
+    name = "broken"
+
+    def __init__(self, *texts):
+        self.texts = list(texts)  # answers before it starts failing
+
+    async def transcribe(self, pcm, rate):
+        if self.texts:
+            return self.texts.pop(0)
+        raise RuntimeError("STT HTTP 503: upstream unavailable at /internal")
+
+
+def voiced(path, utterances=1):
+    # 0.5 s of voiced PCM16 at 16 kHz, then 1 s of silence to close each utterance.
+    audio.write_wav(path, (b"\x00\x20" * 8000 + b"\x00\x00" * 16000) * utterances, 16_000)
+
+
+def test_voice_file_with_failed_transcription_reports_an_error(tmp_path, monkeypatch):
+    """Every final transcription failing is an outage to report, not silence
+    (issue #166; test from public #180 by MSedgeMC). The status code is named,
+    the provider's response text never is."""
+    from freefall.audio.voice import TranscriptionFailed
+
+    async def scenario():
+        path = tmp_path / "voiced.wav"
+        voiced(path)
+        monkeypatch.setattr(audio, "make_stt", lambda spec, cfg: BrokenSTT())
+        brain = SimpleNamespace()
+        args = SimpleNamespace(voice_file=str(path))
+        cfg = SimpleNamespace(stt="openai:whisper-1", partial_every_s=10.0)
+        try:
+            with pytest.raises(TranscriptionFailed, match=r"could not transcribe 1 utterance \(HTTP 503\)") as err:
+                await asyncio.wait_for(_voice_start(args, cfg, None, brain, lambda _: None), 10)
+            assert "upstream" not in str(err.value) and "/internal" not in str(err.value)
+        finally:
+            await asyncio.gather(brain._voice_task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_and_an_empty_transcript_is_a_failure_not_silence(tmp_path, monkeypatch):
+    """One utterance transcribed to nothing, the next one failed: the failed one
+    may have been the request, so it is reported, not read as silence."""
+    from freefall.audio.voice import TranscriptionFailed
+
+    async def scenario():
+        path = tmp_path / "two.wav"
+        voiced(path, utterances=2)
+        monkeypatch.setattr(audio, "make_stt", lambda spec, cfg: BrokenSTT(""))
+        brain = SimpleNamespace()
+        args = SimpleNamespace(voice_file=str(path))
+        cfg = SimpleNamespace(stt="openai:whisper-1", partial_every_s=10.0)
+        try:
+            with pytest.raises(TranscriptionFailed, match="could not transcribe 1 utterance"):
+                await asyncio.wait_for(_voice_start(args, cfg, None, brain, lambda _: None), 10)
+        finally:
+            await asyncio.gather(brain._voice_task, return_exceptions=True)
+
+    asyncio.run(scenario())

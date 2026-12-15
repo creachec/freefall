@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import FreefallCore
 import QuartzCore
 import SwiftUI
 
@@ -187,6 +188,7 @@ public final class BuddyModel: ObservableObject {
     public func clearInk() {
         if !ink.isEmpty { ink.removeAll() }
         holdUntil = nil
+        tracePath = nil
     }
 
     /// While set and in the future, the companion stays where it landed
@@ -214,6 +216,22 @@ public final class BuddyModel: ObservableObject {
         if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
     }
 
+    /// Ink: fly to the start of `points`, then move along them for `duration`
+    /// seconds, like a hand holding the pen. Returns when the ink starts
+    /// (seconds from now). Reduce Motion: no flight, no trace, 0.
+    @discardableResult
+    public func trace(_ points: [CGPoint], duration: Double) -> Double {
+        guard let first = points.first, !Theme.Motion.reduce else { return 0 }
+        fly(to: first)
+        let t = Self.now
+        let begin = (flight.map { $0.startTime + $0.duration } ?? t) + 0.05
+        tracePath = (points, begin, duration)
+        holdUntil = begin + duration + 1.5
+        return begin - t
+    }
+
+    var tracePath: (points: [CGPoint], start: Double, duration: Double)?
+
     /// Async variant for the executor: returns once the Drop has landed.
     public func flyAndLand(to target: CGPoint) async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
@@ -235,7 +253,15 @@ public final class BuddyModel: ObservableObject {
         let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
         if abs(lv - micLevel) > 0.002 { micLevel = lv }
 
-        if let f = flight {
+        if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
+            flight = nil  // landed on the pen's start
+            let done = t >= tr.start + tr.duration
+            p.tip = (done ? tr.points.last : Polyline.point(tr.points, at: (t - tr.start) / max(tr.duration, 0.01))) ?? p.tip
+            p.trail = []
+            p.tilt = 0
+            p.scale = 1
+            if done { tracePath = nil }
+        } else if let f = flight {
             let pz = f.pose(at: t)
             p.tip = pz.point
             p.tilt = pz.tilt

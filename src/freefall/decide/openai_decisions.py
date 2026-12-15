@@ -15,9 +15,7 @@ def question(q):
     if q.kind == "choice":
         item["choices"] = [{"value": option} for option in q.options]
     elif q.kind == "score":
-        item["levels"] = [
-            {"label": str(i), "description": label} for i, label in enumerate(levels(q))
-        ]
+        item["levels"] = [{"label": str(i), "description": label} for i, label in enumerate(levels(q))]
     return item
 
 

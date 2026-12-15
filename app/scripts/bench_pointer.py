@@ -10,6 +10,7 @@ FixtureApp` session (see app/scripts/bench_pointer.sh).
     python app/scripts/bench_pointer.py ax N                  # AX lookup latency, N runs per target
     python app/scripts/bench_pointer.py dexter N OUT.json     # N Dexter runs per target
 """
+
 import base64
 import json
 import os
@@ -25,7 +26,8 @@ from brain_ctl import call  # noqa: E402
 
 from freefall.privacy import box_around, check  # noqa: E402
 
-FREEFALL_CLIENT = os.environ.get("FREEFALL_CLIENT", str(Path(__file__).resolve().parents[1] / ".build/debug/freefall-client"))
+DEBUG_CLIENT = Path(__file__).resolve().parents[1] / ".build/debug/freefall-client"
+FREEFALL_CLIENT = os.environ.get("FREEFALL_CLIENT", str(DEBUG_CLIENT))
 APP = os.environ.get("BENCH_APP", "FixtureApp")  # a renamed copy avoids clashing with other runs
 TARGETS = [
     ("search-button", 'Click the "Search" button'),
@@ -57,7 +59,8 @@ def rect(ident):
     # [x, y, w, h], ...}' (crop px) when AX cannot be read, e.g. a locked screen.
     if os.environ.get("BENCH_RECTS"):
         return tuple(json.loads(os.environ["BENCH_RECTS"])[ident])
-    return tuple(int(v) for v in freefall_client("locate", "--app", APP, "--id", ident, "--rect", "--in-app-frame").split())
+    rect = freefall_client("locate", "--app", APP, "--id", ident, "--rect", "--in-app-frame")
+    return tuple(int(v) for v in rect.split())
 
 
 def guard_box():
@@ -115,8 +118,13 @@ def bench_dexter(n, out):
                 row[key.replace(" ", "_")] = int(m.group(1)) if m else None
             if press:
                 px, py = int(press.group(2)), int(press.group(3))
-                row.update(verb=press.group(1), x=px, y=py, hit=x <= px < x + w and y <= py < y + h,
-                           off_center_px=round(((px - (x + w / 2)) ** 2 + (py - (y + h / 2)) ** 2) ** 0.5))
+                row.update(
+                    verb=press.group(1),
+                    x=px,
+                    y=py,
+                    hit=x <= px < x + w and y <= py < y + h,
+                    off_center_px=round(((px - (x + w / 2)) ** 2 + (py - (y + h / 2)) ** 2) ** 0.5),
+                )
             else:
                 row.update(hit=ident == "none")  # pressing nothing is right only when nothing matches
             rows.append(row)

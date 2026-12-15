@@ -23,7 +23,8 @@ public struct SpeechSettings: Equatable, Sendable {
         case openai  // cloud, optional
     }
 
-    public var enabled = true
+    /// Spoken replies are opt-in: off unless the user turned them on.
+    public var enabled = false
     public var engine: Engine = .system
     /// On-device: an AVSpeechSynthesisVoice identifier (nil = the system
     /// voice for the user's language). Cloud: an OpenAI voice name.
@@ -31,7 +32,7 @@ public struct SpeechSettings: Equatable, Sendable {
     /// 0...1, 0.5 is normal speed.
     public var rate: Double = 0.5
 
-    public init(enabled: Bool = true, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
+    public init(enabled: Bool = false, engine: Engine = .system, voice: String? = nil, rate: Double = 0.5) {
         self.enabled = enabled
         self.engine = engine
         self.voice = voice
@@ -70,12 +71,18 @@ public final class SystemSpeech: SpeechEngine {
         self.rate = Float(lo + (hi - lo) * min(1, max(0, rate)))
     }
 
-    public func speak(_ text: String) {
+    /// The utterance `speak` plays for a line; nil for a blank one.
+    public func utterance(_ text: String) -> AVSpeechUtterance? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty else { return }
+        guard !t.isEmpty else { return nil }
         let u = AVSpeechUtterance(string: t)
         u.voice = voice
         u.rate = rate
+        return u
+    }
+
+    public func speak(_ text: String) {
+        guard let u = utterance(text) else { return }
         synth.speak(u)  // queued after anything still speaking
     }
 

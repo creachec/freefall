@@ -1,5 +1,6 @@
 """Scripted provider for tests and offline demos: streams canned text in
 small chunks with optional delays, like a real model."""
+
 from __future__ import annotations
 
 import asyncio

@@ -11,8 +11,14 @@ M = Mapping(1280, 800, 0, 0, 1440, 900)
 
 
 def test_gemini_mouse_down_up_map_to_hold_release():
-    assert action_to_lines("mouse_down", {"x": 500, "y": 500}, width=1280, height=800) == ["move 640 400", "hold mouse left"]
-    assert action_to_lines("mouse_up", {"x": 500, "y": 500}, width=1280, height=800) == ["move 640 400", "release mouse"]
+    assert action_to_lines("mouse_down", {"x": 500, "y": 500}, width=1280, height=800) == [
+        "move 640 400",
+        "hold mouse left",
+    ]
+    assert action_to_lines("mouse_up", {"x": 500, "y": 500}, width=1280, height=800) == [
+        "move 640 400",
+        "release mouse",
+    ]
     assert action_to_lines("mouse_up", {}, width=1280, height=800) == ["release mouse"]
     for line in ("move 640 400", "hold mouse left", "release mouse"):
         assert isinstance(parse_line(line, width=1280, height=800), Command)

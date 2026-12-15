@@ -6,6 +6,7 @@ view_refused, warmup_done, session_ready, obs_ack, actions, session_ended.
 Every map carries "type". Decoding is strict: anything malformed raises
 WireError, so a bad or hostile server cannot inject odd values.
 """
+
 from __future__ import annotations
 
 import math
@@ -68,8 +69,9 @@ def pack(kind: str, **fields: Any) -> bytes:
 
 
 def config(package_version: str) -> bytes:
-    return pack("config", protocol_version=PROTOCOL_VERSION, package_version=package_version,
-                platform="macos", features=[])
+    return pack(
+        "config", protocol_version=PROTOCOL_VERSION, package_version=package_version, platform="macos", features=[]
+    )
 
 
 def view(display: Rect, wanted: Rect) -> bytes:
@@ -95,8 +97,15 @@ def instruction(session_id: str, text: str, frame_id: int) -> bytes:
 def obs(session_id: str, jpeg: bytes, state: tuple[float, ...], frame_id: int, t: float, request: bool) -> bytes:
     if len(state) != STATE_WIDTH:
         raise ValueError("state needs 5 values")
-    return pack("obs", session_id=session_id, frame=jpeg, state=[float(v) for v in state],
-                frame_id=frame_id, t=float(t), request=bool(request))
+    return pack(
+        "obs",
+        session_id=session_id,
+        frame=jpeg,
+        state=[float(v) for v in state],
+        frame_id=frame_id,
+        t=float(t),
+        request=bool(request),
+    )
 
 
 def keepalive() -> bytes:
@@ -188,7 +197,9 @@ def decode(data: Any) -> tuple[str, Any]:
                 raise WireError("an action row needs 5 values")
             parsed.append(tuple(_num({"v": v}, "v") for v in row))
         status = raw.get("step_status")
-        if status is not None and status not in STEP_STATUSES:
+        # A non-string status (list, map, ...) is unhashable and would raise
+        # TypeError; check the type so every malformed message stays a WireError.
+        if status is not None and (not isinstance(status, str) or status not in STEP_STATUSES):
             raise WireError(f"unknown step_status {status!r}")
         out = Actions(
             session_id=_session_id(raw),

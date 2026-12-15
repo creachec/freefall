@@ -3,6 +3,7 @@
 The token server and the endpoint reader are plain asyncio TCP, so they are
 tested on every platform; the end-to-end serve test runs only on Windows.
 """
+
 from __future__ import annotations
 
 import asyncio

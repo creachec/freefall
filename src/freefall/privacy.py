@@ -7,6 +7,7 @@ when capture is not limited to the target. This is a heuristic check on one
 observed frame (a padded box, 2% tolerance), not proof that every frame is
 isolated; the enforcement is the client's per-frame window mask.
 """
+
 from __future__ import annotations
 
 import time
@@ -32,7 +33,9 @@ def lit_outside(jpeg: bytes, box: tuple[int, int, int, int]) -> float:
     return hist[255] / max(1, g.width * g.height - inside)
 
 
-def box_around(points: list[tuple[int, int, int, int]], margin_x: int = 60, margin_y: int = 80) -> tuple[int, int, int, int]:
+def box_around(
+    points: list[tuple[int, int, int, int]], margin_x: int = 60, margin_y: int = 80
+) -> tuple[int, int, int, int]:
     """Box around element rects (x, y, w, h) plus margins for window chrome."""
     return (
         min(p[0] for p in points) - margin_x,

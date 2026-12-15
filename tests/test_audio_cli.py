@@ -3,6 +3,8 @@ import asyncio
 import json
 import math
 
+import pytest
+
 from freefall.audio import EnergyVAD, FakeSTT, VoicePipeline, read_wav, write_wav
 from freefall.audio.sources import resample, wav_chunks
 from freefall.cli import build_parser, main
@@ -55,9 +57,9 @@ def test_vad_counts_partial_milliseconds_at_thresholds():
     vad = EnergyVAD(rate=rate)
     voiced = b"\x00\x20"
     assert not vad.feed(voiced * 3968)  # One sample short of 90 ms.
-    start, = vad.feed(voiced)
+    (start,) = vad.feed(voiced)
     assert (start.kind, start.t) == ("start", 0.09)
-    speech, = vad.feed(bytes(2 * 22049))  # One sample short of 500 ms.
+    (speech,) = vad.feed(bytes(2 * 22049))  # One sample short of 500 ms.
     assert speech.kind == "speech"
     assert [(e.kind, e.t) for e in vad.feed(bytes(2))] == [("speech", 0.59), ("end", 0.59)]
 
@@ -67,7 +69,7 @@ def test_vad_flush_timestamp_includes_idle_samples():
     for _ in range(1000):
         vad.feed(bytes(2 * 17))
     vad.feed(tone(0.09))
-    end, = vad.flush()
+    (end,) = vad.flush()
     assert end.t == (17000 + 1440) / RATE
 
 
@@ -103,7 +105,9 @@ def test_voice_pipeline_ignores_background_talk(tmp_path):
     path = tmp_path / "talk.wav"
     write_wav(path, tone(0.8) + silence(0.8), RATE)
     intents = []
-    pipe = VoicePipeline(FakeSTT("yeah see you tomorrow"), FakeDecider({"addressed_to_agent": 0.1}), on_intent=intents.append)
+    pipe = VoicePipeline(
+        FakeSTT("yeah see you tomorrow"), FakeDecider({"addressed_to_agent": 0.1}), on_intent=intents.append
+    )
     events = asyncio.run(pipe.run(wav_chunks(path, realtime=False)))
     assert intents == [] and [e.kind for e in events][-1] == "ignored"
 
@@ -135,9 +139,22 @@ def test_cli_parser_and_replay(tmp_path, capsys):
         {"t": 0, "type": "session", "provider": "fake:s", "decider": "local", "live": False},
         {"t": 0.1, "type": "turn", "turn": 1, "frame_seq": 1},
         {"t": 0.5, "type": "turn_done", "turn": 1, "text": "click 1 1\n"},
-        {"t": 0.6, "type": "timing", "turn": 1, "index": 1, "command": "click 1 1", "frame_t": 0.0,
-         "request_t": 0.1, "headers_t": 0.2, "line_start_t": 0.3, "line_done_t": 0.35, "dispatched_t": 0.4,
-         "app_response_t": None, "feedback_t": None, "extra": {}},
+        {
+            "t": 0.6,
+            "type": "timing",
+            "turn": 1,
+            "index": 1,
+            "command": "click 1 1",
+            "frame_t": 0.0,
+            "request_t": 0.1,
+            "headers_t": 0.2,
+            "line_start_t": 0.3,
+            "line_done_t": 0.35,
+            "dispatched_t": 0.4,
+            "app_response_t": None,
+            "feedback_t": None,
+            "extra": {},
+        },
         {"t": 0.7, "type": "run_done", "status": "done", "summary": "ok"},
     ]
     run.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
@@ -151,8 +168,6 @@ def test_voice_source_failure_is_reported_not_hung(monkeypatch):
     with its error instead of hanging the run silently. No real microphone:
     the source is a stub that raises."""
     import types
-
-    import pytest
 
     from freefall import audio, cli
     from freefall.config import Config
@@ -172,6 +187,58 @@ def test_voice_source_failure_is_reported_not_hung(monkeypatch):
 
     with pytest.raises(RuntimeError, match="live mic needs the voice extra"):
         asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        ("", None),
+        ('stt_language = ""', None),
+        ('stt_language = "fr"', "fr"),
+        ('stt-language = "zh"', "zh"),
+    ],
+)
+def test_openai_transcription_language(monkeypatch, tmp_path, setting, expected):
+    from email import policy
+    from email.parser import BytesParser
+
+    import httpx
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import load_config
+
+    monkeypatch.delenv("FREEFALL_STT_LANGUAGE", raising=False)
+    monkeypatch.delenv("FREEFALL_OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(setting, encoding="utf-8")
+    cfg = load_config(config_file)
+    pcm = tone(0.1)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.method == "POST"
+        assert str(req.url) == "https://api.openai.com/v1/audio/transcriptions"
+        assert req.headers["authorization"] == "Bearer test-key"
+        header = f"Content-Type: {req.headers['content-type']}\r\n\r\n".encode("ascii")
+        parts = BytesParser(policy=policy.default).parsebytes(header + req.content)
+        fields = {part.get_param("name", header="content-disposition"): part for part in parts.iter_parts()}
+        assert fields["model"].get_payload(decode=True) == b"gpt-4o-mini-transcribe"
+        assert fields["response_format"].get_payload(decode=True) == b"json"
+        assert fields["file"].get_filename() == "audio.wav"
+        assert fields["file"].get_payload(decode=True) == stt_mod.pcm_to_wav(pcm, RATE)
+        if expected is None:
+            assert "language" not in fields
+        else:
+            assert fields["language"].get_payload(decode=True) == expected.encode("ascii")
+        return httpx.Response(200, json={"text": " test transcript "})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as mock_client:
+            monkeypatch.setattr(stt_mod, "client", lambda _: mock_client)
+            rec = stt_mod.make_stt(cfg.stt, cfg)
+            assert await rec.transcribe(pcm, RATE) == "test transcript"
+
+    asyncio.run(run())
 
 
 def test_gemini_stt_mocked(monkeypatch):
@@ -253,3 +320,66 @@ def test_hosted_openai_stt_still_needs_a_key(monkeypatch):
 
     with pytest.raises(RuntimeError, match="no API key for STT openai:gpt-4o-mini-transcribe"):
         _stt_capture(monkeypatch, "openai:gpt-4o-mini-transcribe")
+
+
+def test_deepseek_stt_mocked(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+    import pytest
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if len(seen) > 1:
+            return httpx.Response(429, json={"error": {"message": "slow down"}})
+        return httpx.Response(200, json={"request_id": "r", "text": " ouvre les réglages ", "duration_ms": 100})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with patch.object(stt_mod, "client", return_value=c):
+                rec = stt_mod.make_stt("deepseek:asr", Config())
+                text = await rec.transcribe(tone(0.1), RATE)
+                with pytest.raises(RuntimeError, match="429: slow down"):
+                    await rec.transcribe(tone(0.1), RATE)
+                return text
+
+    assert asyncio.run(run()) == "ouvre les réglages"
+    assert str(seen[0].url) == "https://api.deepseek.com/v1/tools/asr"
+    assert seen[0].headers["authorization"] == "Bearer test-key"
+    assert b'name="file"' in seen[0].content and b"RIFF" in seen[0].content
+
+
+def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):
+    from unittest.mock import patch
+
+    import httpx
+    import pytest
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        return httpx.Response(200, json={"text": "ok"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with patch.object(stt_mod, "client", return_value=c):
+                rec = stt_mod.make_stt("deepseek:asr", Config())
+                assert await rec.transcribe(silence(120), RATE) == "ok"  # exactly the cap is fine
+                with pytest.raises(
+                    stt_mod.AudioTooLong, match="at most 120 s at a time; this was 121 s, so nothing was sent"
+                ):
+                    await rec.transcribe(silence(120.5), RATE)
+
+    asyncio.run(run())
+    assert len(seen) == 1, "the long one never left the Mac"

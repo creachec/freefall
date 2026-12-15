@@ -1,4 +1,5 @@
 """Google Gemini `streamGenerateContent` (SSE) over httpx."""
+
 from __future__ import annotations
 
 import re
@@ -87,7 +88,9 @@ class GeminiProvider:
             payload = build_payload(messages, images, max_tokens, self.thinking)
             yielded = False
             try:
-                async for ev in sse_json(url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url):
+                async for ev in sse_json(
+                    url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
+                ):
                     if "error" in ev:
                         raise ProviderError(f"Gemini error: {ev['error'].get('status', 'unknown')}")
                     for cand in ev.get("candidates", []):

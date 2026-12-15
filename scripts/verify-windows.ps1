@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $VenvPy = Join-Path $RepoRoot ".venv\Scripts\python.exe"
 $CargoToml = Join-Path $RepoRoot "clients\Cargo.toml"
-$env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "C:\ft" }
+$env:CARGO_TARGET_DIR = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "C:\ff-target" }
 $env:FREEFALL_PYTHON = $VenvPy
 
 if (-not (Test-Path $VenvPy)) {
@@ -29,6 +29,9 @@ try {
         & cargo build --locked --release --manifest-path $CargoToml -p freefall-windows
         if ($LASTEXITCODE -ne 0) { throw "Rust release build failed with exit code $LASTEXITCODE" }
         $Bin = Join-Path $env:CARGO_TARGET_DIR "release\freefall-windows.exe"
+        $DistDir = Join-Path $RepoRoot "dist"
+        New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+        Copy-Item -Force $Bin (Join-Path $DistDir "freefall-windows.exe")
     } else {
         Write-Host "==> [3/4] Skipping release build (using debug binary)" -ForegroundColor Cyan
         $Bin = Join-Path $env:CARGO_TARGET_DIR "debug\freefall-windows.exe"

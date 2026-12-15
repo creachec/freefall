@@ -13,7 +13,10 @@ import Foundation
 ///     open "Safari" | open "Downloads"   (open an app or a folder, see OpenTarget)
 ///     point X Y ["label"] | point #N ["label"]           (show, never act)
 ///     circle X Y R    arrow X1 Y1 X2 Y2    highlight X Y W H    clear
-///                                                         (overlay ink; `ink `
+///     box, ellipse, line, stroke, step, label, card, text, pen, marker,
+///     erase, answer                                       (drawings and the
+///                                                          answer card, see
+///                                                          Draw.swift; `ink `
 ///                                                          prefix accepted)
 ///
 /// Lenient like the Python parser: bullets, numbering, backticks, commas,
@@ -47,19 +50,22 @@ public enum Command: Equatable, Sendable {
     /// Open (or bring forward) an app, or open a folder, by name. No OS events,
     /// but it acts: refused in Guide.
     case open(target: String)
+    /// Copy that part of the screenshot to the clipboard as a picture. The
+    /// brain cuts it from the frame and sends it with the command; the client
+    /// only writes the clipboard. No OS events, but it acts: refused in Guide.
+    case copyRegion(x: Int, y: Int, w: Int, h: Int)
     /// Guide: fly the pointer overlay to a place and show a label. Never acts.
     case pointAt(x: Int, y: Int, label: String)
     case pointElement(n: Int, label: String)
-    /// Overlay ink. Never acts.
-    case circle(x: Int, y: Int, r: Int)
-    case arrow(x1: Int, y1: Int, x2: Int, y2: Int)
-    case highlight(x: Int, y: Int, w: Int, h: Int)
+    /// A drawing, ink or the answer card on the overlay (Draw.swift). Never acts.
+    case draw(DrawSpec)
     case clearInk
 
     /// The element id for element commands.
     public var element: Int? {
         switch self {
         case .pressElement(let n), .typeElement(let n, _), .focusElement(let n), .pointElement(let n, _): return n
+        case .draw(let d): return d.element
         default: return nil
         }
     }
@@ -70,7 +76,7 @@ public enum Command: Equatable, Sendable {
     public var isGuideSafe: Bool {
         switch self {
         case .say, .done, .note, .taskAdd, .taskActivate, .taskDone, .wait, .inspect,
-             .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk:
+             .pointAt, .pointElement, .draw, .clearInk:
             return true
         default:
             return false
@@ -80,7 +86,7 @@ public enum Command: Equatable, Sendable {
     /// Point and ink lines: drawn on the overlay, nothing else.
     public var isShow: Bool {
         switch self {
-        case .pointAt, .pointElement, .circle, .arrow, .highlight, .clearInk: return true
+        case .pointAt, .pointElement, .draw, .clearInk: return true
         default: return false
         }
     }
@@ -106,16 +112,15 @@ public enum Command: Equatable, Sendable {
         case .typeElement: return "type"
         case .focusElement: return "focus"
         case .open: return "open"
+        case .copyRegion: return "copy"
         case .pointAt, .pointElement: return "point"
-        case .circle: return "circle"
-        case .arrow: return "arrow"
-        case .highlight: return "highlight"
+        case .draw(let d): return d.shape.rawValue
         case .clearInk: return "clear"
         }
     }
 
     /// Commands that change the outside world.
-    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open"].contains(verb) }
+    public var isMutating: Bool { ["click", "double", "drag", "type", "press", "hold", "scroll", "focus", "open", "copy"].contains(verb) }
 
     /// The screenshot point a pointer command acts on (first point for drag).
     public var point: (x: Int, y: Int)? {
@@ -144,10 +149,10 @@ public struct ParsedLine: Equatable, Sendable {
 public enum CommandParser {
     public static let maxWaitMs = 10_000
     public static let maxTypeChars = 2_000
-    static let inkVerbs: Set<String> = ["circle", "arrow", "highlight", "clear"]
+    static let inkVerbs: Set<String> = DrawParser.verbs
     static let verbs: Set<String> = Set([
         "move", "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink",
+        "wait", "inspect", "say", "done", "task", "note", "focus", "open", "point", "ink", "copy",
     ]).union(inkVerbs)
     public static let maxElementID = 100_000
     public static let maxOpenChars = 200
@@ -157,7 +162,7 @@ public enum CommandParser {
         "rightclick": "click", "right_click": "click", "mouse_move": "move", "hover": "move",
         "key": "press", "hotkey": "press", "keypress": "press", "sleep": "wait",
         "finish": "done", "write": "type",
-    ]
+    ].merging(DrawParser.aliases) { a, _ in a }
     static let stringVerbs: Set<String> = ["type", "say", "done", "note", "open"]
 
     static func unquote(_ text: String) -> String {
@@ -242,13 +247,14 @@ public enum CommandParser {
         }
 
         if verb == "ink" {
-            guard let sr = rest.range(of: #"^[A-Za-z_]+"#, options: .regularExpression),
-                  inkVerbs.contains(rest[sr].lowercased()),
+            let sub = rest.range(of: #"^[A-Za-z_]+"#, options: .regularExpression)
+            let subVerb = sub.map { DrawParser.aliases[rest[$0].lowercased()] ?? rest[$0].lowercased() } ?? ""
+            guard let sr = sub, inkVerbs.contains(subVerb),
                   rest[sr.upperBound...].first.map({ !$0.isNumber && !$0.isLetter }) ?? true
             else {
-                return verbWord.first?.isUppercase == true ? nil : bad("ink needs circle, arrow, highlight or clear")
+                return verbWord.first?.isUppercase == true ? nil : bad("ink needs a shape: box, circle, arrow, line, pen, clear...")
             }
-            verb = rest[sr].lowercased()
+            verb = subVerb
             rest = String(rest[sr.upperBound...]).trimmingCharacters(in: .whitespaces)
         }
 
@@ -272,7 +278,9 @@ public enum CommandParser {
         }
 
         if inkVerbs.contains(verb) {
-            return ink(verb: verb, rest: rest, inBounds: inBounds, ok: ok, bad: bad)
+            let word = verbRaw == "ink" ? "ink" : verbWord
+            return DrawParser.parse(verb: verb, verbWord: word, rest: rest, width: width, height: height, inBounds: inBounds)
+                .map { ParsedLine(raw: s, index: index, result: $0) }
         }
 
         if stringVerbs.contains(verb) {
@@ -335,6 +343,11 @@ public enum CommandParser {
             guard let v = nums(tokens, 4) else { return bad("inspect needs X Y W H") }
             if v[2] <= 0 || v[3] <= 0 { return bad("inspect needs positive W H") }
             return ok(.inspect(x: v[0], y: v[1], w: v[2], h: v[3]))
+        case "copy":
+            guard let v = nums(tokens, 4) else { return bad("copy needs X Y W H") }
+            if v[2] < 8 || v[3] < 8 { return bad("copy needs W and H of at least 8") }
+            if !inBounds(v[0], v[1]) { return bad("copy region starts outside screenshot") }
+            return ok(.copyRegion(x: v[0], y: v[1], w: v[2], h: v[3]))
         case "press":
             guard let first = tokens.first else { return bad("press needs KEY[+KEY]") }
             let combo = rest.contains("+") ? Keys.parseCombo(rest.replacingOccurrences(of: " ", with: "")) : Keys.parseCombo(first)
@@ -389,33 +402,6 @@ extension CommandParser {
         guard text.count <= maxLabelChars, !text.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else { return nil }
         return text
-    }
-
-    /// `circle X Y R`, `arrow X1 Y1 X2 Y2`, `highlight X Y W H`, `clear`
-    /// (mirror of `_ink_line`). A line that does not start with a number is prose.
-    static func ink(verb: String, rest: String, inBounds: (Int, Int) -> Bool,
-                    ok: (Command) -> ParsedLine, bad: (String) -> ParsedLine) -> ParsedLine? {
-        if verb == "clear" { return rest.isEmpty ? ok(.clearInk) : nil }
-        let tokens = rest.split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" }).map(String.init)
-        guard let first = tokens.first, first.range(of: #"^-?\d"#, options: .regularExpression) != nil else { return nil }
-        let n = verb == "circle" ? 3 : 4
-        guard tokens.count == n, let v = nums(tokens, n) else {
-            return bad(["circle": "circle needs X Y R", "arrow": "arrow needs X1 Y1 X2 Y2", "highlight": "highlight needs X Y W H"][verb]!)
-        }
-        switch verb {
-        case "circle":
-            if !inBounds(v[0], v[1]) { return bad("circle centre \(v[0]),\(v[1]) outside screenshot") }
-            if v[2] <= 0 { return bad("circle needs a positive R") }
-            return ok(.circle(x: v[0], y: v[1], r: v[2]))
-        case "arrow":
-            if !(inBounds(v[0], v[1]) && inBounds(v[2], v[3])) { return bad("arrow point outside screenshot") }
-            if v[0] == v[2] && v[1] == v[3] { return bad("arrow needs two different points") }
-            return ok(.arrow(x1: v[0], y1: v[1], x2: v[2], y2: v[3]))
-        default:
-            if !inBounds(v[0], v[1]) { return bad("highlight corner \(v[0]),\(v[1]) outside screenshot") }
-            if v[2] <= 0 || v[3] <= 0 { return bad("highlight needs positive W H") }
-            return ok(.highlight(x: v[0], y: v[1], w: v[2], h: v[3]))
-        }
     }
 
     /// `press #N`, `click #N`, `type #N "text"`, `focus #N`, `point #N` (mirror of `_element_line`).

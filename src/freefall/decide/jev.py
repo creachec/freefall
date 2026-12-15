@@ -17,9 +17,7 @@ from .structured import answers, levels, validate
 
 
 class JevDecider:
-    def __init__(
-        self, model="jev-latest", *, api_key=None, base_url="https://api.typesafe.ai/v1", openrouter=False
-    ):
+    def __init__(self, model="jev-latest", *, api_key=None, base_url="https://api.typesafe.ai/v1", openrouter=False):
         self.model = model
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")

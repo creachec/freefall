@@ -5,6 +5,7 @@ WH_KEYBOARD_LL / WH_MOUSE_LL hooks. Neither modifies or blocks events. Our own
 injected events carry OUR_TAG and are ignored. On macOS the tap needs Input
 Monitoring permission; without it the tap cannot be created and we warn instead.
 """
+
 from __future__ import annotations
 
 import sys

@@ -4,6 +4,7 @@ POSIX tests use real unix sockets under /tmp (short paths, as before).
 Windows has no asyncio unix-server support, so there the tests bind an
 ephemeral 127.0.0.1 TCP port instead, keeping the requested ws:// path.
 """
+
 from __future__ import annotations
 
 import sys
@@ -33,8 +34,9 @@ async def ws_endpoint(handler, path):
 
         def connect_to(uri: str):
             parts = urlsplit(uri)
-            return connect(urlunsplit((parts.scheme, f"127.0.0.1:{port}", parts.path, parts.query, parts.fragment)),
-                           proxy=None)
+            return connect(
+                urlunsplit((parts.scheme, f"127.0.0.1:{port}", parts.path, parts.query, parts.fragment)), proxy=None
+            )
 
         yield connect_to
 

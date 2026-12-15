@@ -5,6 +5,7 @@ display's top-left, Y growing down. Secondary monitors to the left or above can
 therefore have negative origins, matching Mapping's assumptions and mss's
 capture rectangles.
 """
+
 from __future__ import annotations
 
 import ctypes

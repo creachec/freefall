@@ -151,6 +151,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func log(_ s: String) { FileHandle.standardError.write(Data("FixtureApp: \(s)\n".utf8)) }
 }
 
+/// `FixtureApp --render out.png [--dark]`: draw the window's content offscreen
+/// (never shown, nothing on screen read) after a search for "invoice", and
+/// write the controls' frames (points, top-left) to out.json. Used by
+/// `freefall-client draw-shots` to put drawings over the fixture in screenshots.
+func renderFixture(to path: String, dark: Bool) -> Int32 {
+    _ = NSApplication.shared
+    let model = FixtureModel()
+    model.query = "invoice"
+    model.search()
+    let size = NSSize(width: 420, height: 340)
+    let root = FixtureView(model: model).background(Color(nsColor: .windowBackgroundColor))
+    let view = NSHostingView(rootView: root)
+    view.frame = NSRect(origin: .zero, size: size)
+    let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    view.appearance = appearance
+    let w = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+    w.appearance = appearance
+    w.contentView = view
+    view.layoutSubtreeIfNeeded()
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+                                     bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                     colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return 1 }
+    rep.size = size
+    NSAppearance.current = appearance
+    view.cacheDisplay(in: view.bounds, to: rep)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
+    var frames: [String: [Double]] = [:]
+    func walk(_ v: NSView) {
+        for s in v.subviews {
+            if let c = s as? NSControl {
+                var r = view.convert(s.bounds, from: s)
+                if !view.isFlipped { r.origin.y = size.height - r.maxY }
+                let name = (c as? NSTextField)?.placeholderString ?? (c as? NSButton)?.title ?? c.stringValue
+                if !name.isEmpty, frames[name] == nil { frames[name] = [r.minX, r.minY, r.width, r.height] }
+            }
+            walk(s)
+        }
+    }
+    walk(view)
+    do {
+        try png.write(to: URL(fileURLWithPath: path))
+        let json = try JSONSerialization.data(withJSONObject: frames, options: [.sortedKeys, .prettyPrinted])
+        try json.write(to: URL(fileURLWithPath: (path as NSString).deletingPathExtension + ".json"))
+    } catch {
+        FileHandle.standardError.write(Data("FixtureApp: \(error)\n".utf8))
+        return 1
+    }
+    return 0
+}
+
+if let i = CommandLine.arguments.firstIndex(of: "--render"), i + 1 < CommandLine.arguments.count {
+    exit(renderFixture(to: CommandLine.arguments[i + 1], dark: CommandLine.arguments.contains("--dark")))
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

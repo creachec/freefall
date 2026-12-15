@@ -1,54 +1,61 @@
-# Freefall Windows — Preset de Voz Estilo Skydive (Ultra-Baixa Latência)
+# Freefall Windows — Preset de Voz Estilo Skydive (Respostas Silenciosas na Tela)
 #
-# Uso rápido (1 comando — sobe cérebro + HUD flutuante + microfone contínuo):
+# Sincronizado com upstream/main (`d6441f0`): suporte completo a `answer "..."`
+# (cartao de resposta escrito na tela), `TASK_HISTORY`, `LANGUAGE_PROMPT` (pt),
+# protecao anti-repeticao, `utterance.py` e TTS desligado por padrao (`--tts off`).
+# Voce fala por voz; a IA responde silenciosamente por escrito na tela (`answer "..."`
+# ou `say "..."`) ou digita direto nos campos/apps quando voce pedir (`type "..."`).
+#
+# Uso rapido (1 comando — sobe cerebro + HUD flutuante + microfone continuo):
 #   .\scripts\run-windows.ps1 -Command voice -AllowDrive
 #   ou clique duplo em: Freefall Voice.cmd
 #
 # Uso manual:
 #   freefall serve --config freefall.windows.toml
-#   freefall-windows.exe --daemon --live-voice --mode drive --allow-drive --tts system
+#   freefall-windows.exe --daemon --live-voice --mode drive --allow-drive --tts off
 #   freefall mcp --config freefall.windows.toml
 
-# Cérebro zero-key padrão: usa seu login existente do Claude Code CLI (`claude-haiku-5-5`),
+# Cerebro zero-key padrao: usa seu login existente do Claude Code CLI (`claude-haiku`),
 # travado sem ferramentas externas (mesmo contrato seguro do `chatgpt:`) e com worker
-# pré-aquecido para cortar o tempo de inicialização entre turnos.
+# pre-aquecido para cortar o tempo de inicializacao entre turnos.
 #
 # Alternativas (troque 1 linha quando quiser):
 #   "gemini:gemini-4-hydrogen"                       (requer GEMINI_API_KEY com cota)
 #   "ollama:qwen2.5vl:7b"                            (100% local na RTX 3080, zero chave)
 #   "openrouter:deepseek/deepseek-v4.1-flash-1214"   (requer OPENROUTER_API_KEY)
-#   "fake:demo"                                      (apenas comandos instantâneos ~1 ms, offline)
+#   "fake:demo"                                      (apenas comandos instantaneos ~1 ms, offline)
 provider = "claude-cli:haiku"
 
-# Decider heurístico offline evita viagens extras a um segundo modelo em cada passo.
+# Decider heuristico offline com suporte nativo a palavras de risco em portugues.
 decider = "local"
 
-# Voz local ultra-rápida: faster-whisper "small" na RTX 3080 (~104 ms, pt-BR nativo,
-# 100% offline, zero chave de API, fallback automático para CPU int8).
+# Voz local ultra-rapida: faster-whisper "small" na RTX 3080 (~104 ms, pt-BR nativo,
+# 100% offline, zero chave de API, fallback automatico para CPU int8).
 # Alternativas: "local-whisper:base" (~43 ms), "deepgram:nova-3", "openai:gpt-4o-mini-transcribe"
 stt = "local-whisper:small"
 stt_language = "pt"
 
-# Modo Live contínuo hands-free estilo Skydive ("Ouvindo •"):
-# "local" combina EnergyVAD + Whisper local + comandos instantâneos pt-BR (~1 ms) + provider acima.
+# Modo Live continuo hands-free estilo Skydive ("Ouvindo •"):
+# "local" combina EnergyVAD + Whisper local + comandos instantaneos pt-BR (~1 ms) + provider acima,
+# com respostas escritas silenciosas na tela (`speak=False` por padrao).
 # Alternativa em nuvem (quando tiver cota Gemini): "gemini-live:gemini-4-live"
 live_provider = "local"
 
 # Vazio = microfone hands-free direto (igual ao Skydive).
-# Coloque "freefall" se quiser exigir a palavra de ativação antes de cada comando.
+# Coloque "freefall" se quiser exigir a palavra de ativacao antes de cada comando.
 wake_word = ""
 
-# AX Fast Path (#65): tenta turno só-texto sobre elementos UI Automation (#N) antes de enviar imagem.
+# AX Fast Path (#65): tenta turno so-texto sobre elementos UI Automation (#N) antes de enviar imagem.
 ax_fast_path = true
 
 # Ranking e recorte dos 40 elementos UIA mais relevantes (#187) para menor TTFT.
 element_budget = 40
 
-# 1 frame fresco por turno e orçamento compacto de resposta.
+# 1 frame fresco por turno e orcamento compacto de resposta.
 frames_per_turn = 1
 max_tokens = 400
 app_response_timeout_s = 0.8
 
-# Segurança: valida comandos mutáveis e mostra pill interativo de confirmação para ações irreversíveis.
+# Seguranca: valida comandos mutaveis e mostra pill interativo de confirmacao para acoes irreversiveis.
 risk_check = "mutating"
 confirmations = true

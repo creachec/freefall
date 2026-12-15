@@ -86,7 +86,7 @@ def test_incremental_parser_emits_only_complete_lines():
 
 
 def test_code_fences_and_flush():
-    text = "```\nclick 1 2\npress return\n```\ndone \"ok\""
+    text = '```\nclick 1 2\npress return\n```\ndone "ok"'
     out = parse_all(text)
     assert [c.verb for c in out] == ["click", "press", "done"]
     assert [c.index for c in out] == [0, 1, 2]

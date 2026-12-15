@@ -7,9 +7,29 @@ import PackageDescription
 let v5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 
 // With Command Line Tools only, swift-testing's Testing.framework lives outside
-// the default search path. Add it when present (no-op under full Xcode).
+// the default search path. Add it only when xcode-select points at Command Line
+// Tools and the framework is present (no-op under full Xcode).
 let cltFrameworks = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
-let hasCLTTesting = FileManager.default.fileExists(atPath: cltFrameworks + "/Testing.framework")
+func selectedDeveloperDir() -> String? {
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+    task.arguments = ["-p"]
+    let pipe = Pipe()
+    task.standardOutput = pipe
+    task.standardError = FileHandle.nullDevice
+    do {
+        try task.run()
+    } catch {
+        return nil
+    }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    task.waitUntilExit()
+    guard task.terminationStatus == 0, let path = String(data: data, encoding: .utf8) else { return nil }
+    return URL(fileURLWithPath: path.trimmingCharacters(in: .whitespacesAndNewlines)).resolvingSymlinksInPath().path
+}
+let cltDeveloperDir = URL(fileURLWithPath: "/Library/Developer/CommandLineTools").resolvingSymlinksInPath().path
+let hasCLTTesting = selectedDeveloperDir() == cltDeveloperDir
+    && FileManager.default.fileExists(atPath: cltFrameworks + "/Testing.framework")
 // The CLT copy of _Testing_Foundation ships without a module, so the
 // Testing+Foundation cross-import overlay is turned off.
 let testSwift: [SwiftSetting] = v5 + (hasCLTTesting
@@ -40,6 +60,9 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("AudioToolbox"),
+                .linkedFramework("ServiceManagement"),
             ]
         ),
         .executableTarget(

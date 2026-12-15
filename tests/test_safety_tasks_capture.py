@@ -75,15 +75,34 @@ def test_only_irreversible_actions_ask():
     # Holds, drags, pastes, quitting and input while something is held run
     # without a prompt; only sends, deletes, payments and credentials ask.
     gate = SafetyGate(FakeDecider({"risk": 0}))
-    for line in ("press cmd+q", "press cmd+option+escape", "press cmd+v", "drag 1 2 3 4", "hold cmd",
-                 "press q", "release cmd", "hold mouse", "move 1 1", "release mouse", "hold shift", "click 5 5"):
+    for line in (
+        "press cmd+q",
+        "press cmd+option+escape",
+        "press cmd+v",
+        "drag 1 2 3 4",
+        "hold cmd",
+        "press q",
+        "release cmd",
+        "hold mouse",
+        "move 1 1",
+        "release mouse",
+        "hold shift",
+        "click 5 5",
+    ):
         assert run(gate.check(parse_line(line))).action == "allow", line
     local = SafetyGate(None)  # offline heuristic
     # Pixel lines say nothing about their target, so the offline check reads
     # the task: in a send task they ask, in a neutral task they run.
     for line in ('type "hello there"', "click 10 10", "press return"):
         assert run(local.check(parse_line(line), None, "Task: send Bob the report")).action == "confirm", line
+    for line in ('type "hello"', "click 10 10"):
         assert run(local.check(parse_line(line), None, "Task: tidy the desktop")).action == "allow", line
+    # Return, or typed text with a space, with no named focus asks in any
+    # task: it may press a Send button (tests/test_gate_bypasses.py and
+    # tests/test_gate_round3.py cover the named cases).
+    for line in ("press return", 'type "hello there"'):
+        v = run(local.check(parse_line(line), None, "Task: tidy the desktop"))
+        assert v.action == "confirm" and v.reason == "the focused element is unknown", line
     for line in ('type "my password is hunter2"', 'type "pay now"', 'type "delete everything"', 'type "send it"'):
         assert run(local.check(parse_line(line))).action == "confirm", line
 

@@ -18,9 +18,22 @@ struct PopoverView: View {
             if state.status == .connected {
                 sending.padding(.horizontal, 14).padding(.bottom, 10)
             }
+            if let offer = state.modelOffer {
+                modelOffer(offer).padding(.horizontal, 14).padding(.bottom, 10)
+            }
             askField.padding(.horizontal, 14)
             talkHint.padding(.horizontal, 14).padding(.top, 6)
+            if let note = state.talkMovedNote ?? state.shortcutNote {
+                shortcutNotice(note, dismissable: state.talkMovedNote != nil).padding(.horizontal, 14).padding(.top, 6)
+            }
+            if let note = state.updateNote {
+                updateNotice(note).padding(.horizontal, 14).padding(.top, 6)
+            }
             mode.padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 12)
+            if let a = state.answer {
+                Divider().overlay(P.hairline)
+                answerCard(a).padding(14)
+            }
             if let t = state.current {
                 Divider().overlay(P.hairline)
                 now(t).padding(14)
@@ -60,6 +73,30 @@ struct PopoverView: View {
             if failed { Button("Retry") { state.connect() }.buttonStyle(LinkButton()) }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// The selected model cannot do real work (the Demo model, or no key):
+    /// say so plainly and offer one click to a model that can.
+    func modelOffer(_ offer: ModelChoice.Offer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.hold)
+                Text(offer.note).font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            HStack(spacing: 10) {
+                Button(offer.title) { if !state.acceptModelOffer() { openSettings() } }.buttonStyle(PrimaryButton())
+                if offer.provider != nil {
+                    Button("Other models") { openSettings() }.buttonStyle(LinkButton())
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).stroke(P.hold.opacity(0.6), lineWidth: 1))
+        .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
     }
 
     /// What streams, and to whom, while connected.
@@ -103,7 +140,7 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(state.listening ? "Stop listening" : "Talk")
-            .help("Talk: hold \(Freefall.talkShortcut)")
+            .help("Talk: hold \(state.companion.talk.display)")
             TextField("Ask Freefall to do something", text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(T.body)
@@ -123,14 +160,41 @@ struct PopoverView: View {
     var talkHint: some View {
         HStack(spacing: 6) {
             Text("Hold").font(T.caption).foregroundStyle(P.ink2)
-            Keycap(text: Freefall.talkShortcut)
+            Keycap(text: state.companion.talk.display)
             Text("to talk from any app").font(T.caption).foregroundStyle(P.ink2)
             Spacer(minLength: 4)
             Text("Instant: \u{201C}scroll down\u{201D}").font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
                 .help("Instant commands need no model: " + Freefall.instantExamples.joined(separator: ", "))
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Talk shortcut: \(Freefall.talkShortcutWords), from any app")
+        .accessibilityLabel("Talk shortcut: hold \(state.companion.talk.words), from any app")
+    }
+
+    /// Under the talk hint: the shortcut was changed for this Mac, or the
+    /// chosen one is held by macOS or another app (also in Settings > Shortcuts).
+    func shortcutNotice(_ note: String, dismissable: Bool) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "keyboard").font(.system(size: 10)).foregroundStyle(P.hold)
+            Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if dismissable {
+                Button("OK") { state.talkMovedNote = nil }.buttonStyle(LinkButton())
+            } else {
+                Button("Change") { openSettings() }.buttonStyle(LinkButton())
+            }
+        }
+    }
+
+    /// The opt-in daily check found a newer release: it only tells, the user downloads.
+    func updateNotice(_ note: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "arrow.down.circle").font(.system(size: 10)).foregroundStyle(P.sky)
+            Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Download…") { state.openUpdate() }.buttonStyle(LinkButton())
+            Button("Later") { state.updateNote = nil }.buttonStyle(LinkButton())
+        }
+        .accessibilityElement(children: .contain)
     }
 
     /// Live: always-on voice + screen session (README: Live mode).
@@ -158,6 +222,24 @@ struct PopoverView: View {
                  : state.mode.note).font(T.callout).foregroundStyle(P.ink2)
                 .animation(Theme.Motion.snappy, value: state.mode)
         }
+    }
+
+    /// The latest answer in words: copy it, or type it into the field you were in.
+    func answerCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(text: "Answer", trailing: AnyView(Button("Dismiss") { state.answer = nil }.buttonStyle(LinkButton())))
+            Text(text).font(T.body).foregroundStyle(P.ink).lineLimit(6).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
+                Button("Copy") { state.copyAnswer() }.buttonStyle(SecondaryButton())
+                Button("Insert") { state.insertAnswer() }.buttonStyle(SecondaryButton())
+                    .help("Types the answer into the field you were in, through the safety checks, in the current mode.")
+                Spacer()
+                if let note = state.answerNote { Text(note).font(T.caption).foregroundStyle(P.ink2) }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(P.surfaceSunken))
     }
 
     func now(_ t: TaskRecord) -> some View {

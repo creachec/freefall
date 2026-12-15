@@ -37,8 +37,12 @@ def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", SpyClient)
-    status = dict(asyncio.run(_local_servers(Config(), transport=httpx.MockTransport(
-        lambda request: httpx.Response(503, text="Service Unavailable")
-    ))))
+    status = dict(
+        asyncio.run(
+            _local_servers(
+                Config(), transport=httpx.MockTransport(lambda request: httpx.Response(503, text="Service Unavailable"))
+            )
+        )
+    )
     assert seen_trust_env == [False, True]
     assert all(not msg.startswith("reachable") for msg in status.values())

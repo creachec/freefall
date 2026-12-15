@@ -143,3 +143,156 @@ def test_bench_picks_bundled_native_client_or_override(monkeypatch, tmp_path, ov
     monkeypatch.setattr(bench_live, "Bench", bench)
     with pytest.raises(NativeClientSelected):
         asyncio.run(bench_live.bench_live(args, Config()))
+
+
+# ------------------------------------------------------- latency reporting (#72)
+def run(mode="planner", i=1, client="headless", ok=True, **ms):
+    r = bench_live.RunResult(mode, i, client, ok=ok)
+    for k, v in ms.items():
+        setattr(r, k, v)
+    return r
+
+
+def test_p95_is_nearest_rank_and_skips_missing_values():
+    assert bench_live.p95([]) is None
+    assert bench_live.p95([None, 7]) == 7
+    assert bench_live.p95(range(1, 21)) == 19  # 20 runs: the 19th
+    assert bench_live.p95(range(1, 11)) == 10  # under 20 runs: the slowest
+    assert bench_live.spread([-120, 300, None, 80]) == "80 / 300 (3)"  # negative: acted before speech ended
+
+
+def test_first_action_marks_split_where_the_time_went():
+    r = run()
+    bench_live.first_marks(
+        r,
+        [
+            dict(line="click 1 2", frame_t=10.0, decided_t=11.25, posted_t=11.3, acked_t=11.32),
+            dict(line="press enter", frame_t=12.0, decided_t=13.0, posted_t=13.1, acked_t=13.2),
+        ],
+    )
+    assert (r.first_frame, r.first_decided, r.first_posted, r.first_acked) == (10.0, 11.25, 11.3, 11.32)
+    assert (r.frame_to_decided_ms, r.decided_to_posted_ms, r.posted_to_acked_ms) == (1250, 50, 20)
+    r = run()
+    bench_live.first_marks(r, [dict(line="click 1 2", frame_t=10.0, decided_t=11.0, posted_t=None, acked_t=11.5)])
+    assert r.frame_to_decided_ms == 1000 and r.decided_to_posted_ms is None and r.posted_to_acked_ms is None
+
+
+def test_summary_and_table_report_runs_success_rate_median_p95_and_failures():
+    results = [
+        run(i=1, end_to_first_ms=-200, end_to_verified_ms=4000, decided_to_posted_ms=40),
+        run(i=2, end_to_first_ms=300, end_to_verified_ms=5000, decided_to_posted_ms=60),
+        run(i=3, ok=False, end_to_first_ms=900),
+        run(i=1, client="overlay", end_to_first_ms=500, decided_to_posted_ms=650),
+    ]
+    results[2].notes.append("TimeoutError: no result")
+    rows = {(row["mode"], row["client"]): row for row in bench_live.summary(results)}
+    head = rows[("planner", "headless")]
+    assert head["runs"] == 3 and head["verified"] == 2 and head["success_rate"] == 0.667
+    assert head["failed_runs"] == [3]
+    assert head["end_to_first_ms"] == {"n": 3, "median": 300, "p95": 900}
+    assert head["decided_to_posted_ms"] == {"n": 2, "median": 50.0, "p95": 60}
+    assert rows[("planner", "overlay")]["decided_to_posted_ms"]["median"] == 650
+
+    text = bench_live.table(results)
+    assert "| planner | planner (overlay) |" in text
+    assert "| Runs verified (success rate) | 2/3 (67%) | 1/1 (100%) |" in text
+    assert "| Speech end -> first action (ms), median / p95 (n) | 300 / 900 (3) | 500 / 500 (1) |" in text
+    assert "model response -> input posted" in text
+    assert "planner run 3: TimeoutError: no result" in text  # failures stay visible
+
+
+def test_overlay_client_runs_the_same_client_with_the_companion():
+    bench = bench_live.Bench(Config(), freefall=Path("/x/freefall"), fixture=Path("/x/F.app"), out_dir=Path("/x"))
+    bench.port = 9
+    headless = bench.client_args()
+    assert "--overlay" not in headless
+    assert headless[:4] == [str(Path("/x/freefall")), "connect", "--brain", "ws://127.0.0.1:9"]
+    assert bench.client_args("overlay") == headless + ["--overlay"]
+    with pytest.raises(ValueError, match="unknown client"):
+        bench.client_args("app")
+
+
+def test_bench_runs_each_client_and_writes_the_summary(monkeypatch, tmp_path):
+    import json
+
+    from freefall.cli import build_parser
+
+    monkeypatch.setattr(bench_live, "__file__", str(tmp_path / "src/freefall/bench_live.py"))
+    (tmp_path / "app/build/FixtureApp.app").mkdir(parents=True)
+    (tmp_path / "app/build/freefall-client").touch()
+    monkeypatch.setattr(bench_live, "read_wav", lambda _path: (b"\x00\x00" * 480, 24000))
+    monkeypatch.setattr(bench_live.subprocess, "run", lambda *a, **k: None)
+    seen = []
+
+    class FakeBench(bench_live.Bench):
+        async def start_brain(self):
+            self.server = type("S", (), {"close": lambda self: None})()
+
+        async def run_one(self, mode, i, *_a, client="headless", **_k):
+            seen.append((mode, client, i))
+            return run(mode, i, client, ok=client == "headless", end_to_first_ms=100 * i)
+
+    monkeypatch.setattr(bench_live, "Bench", FakeBench)
+    args = build_parser().parse_args(
+        [
+            "bench",
+            "live",
+            "--wav",
+            "x.wav",
+            "--out-dir",
+            str(tmp_path),
+            "--runs",
+            "2",
+            "--modes",
+            "planner",
+            "--planner",
+            "fake:other",
+            "--clients",
+            "headless,overlay",
+            "--pause",
+            "0",
+        ]
+    )
+    assert asyncio.run(bench_live.bench_live(args, Config())) == 1  # an overlay run failed
+    assert seen == [
+        ("planner", "headless", 1),
+        ("planner", "overlay", 1),
+        ("planner", "headless", 2),
+        ("planner", "overlay", 2),
+    ]
+    data = json.loads((tmp_path / "results.json").read_text())
+    assert [(row["client"], row["runs"], row["verified"]) for row in data["summary"]] == [
+        ("headless", 2, 2),
+        ("overlay", 2, 0),
+    ]
+    assert len(data["runs"]) == 4 and {r["client"] for r in data["runs"]} == {"headless", "overlay"}
+
+
+def test_bench_refuses_an_unknown_client_before_any_run(monkeypatch, tmp_path):
+    from freefall.cli import build_parser
+
+    monkeypatch.setattr(bench_live, "__file__", str(tmp_path / "src/freefall/bench_live.py"))
+    (tmp_path / "app/build/FixtureApp.app").mkdir(parents=True)
+    (tmp_path / "app/build/freefall-client").touch()
+    monkeypatch.setattr(bench_live, "read_wav", lambda _path: (b"\x00\x00" * 480, 24000))
+
+    class FakeBench(bench_live.Bench):
+        async def start_brain(self):
+            raise AssertionError("started a brain for a bad --clients")
+
+    monkeypatch.setattr(bench_live, "Bench", FakeBench)
+    args = build_parser().parse_args(
+        [
+            "bench",
+            "live",
+            "--wav",
+            "x.wav",
+            "--out-dir",
+            str(tmp_path),
+            "--planner",
+            "fake:other",
+            "--clients",
+            "headless,app",
+        ]
+    )
+    assert asyncio.run(bench_live.bench_live(args, Config())) == 2

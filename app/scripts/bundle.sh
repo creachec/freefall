@@ -22,15 +22,27 @@ OUT="build"
 # A secure timestamp needs a certificate Apple's timestamp server accepts; a local one has none.
 TIMESTAMP="--timestamp"
 SIGN_KC=""
+# The user's keychain search list, one path per line, without the quotes
+# `security list-keychains` prints around each.
+keychains() { security list-keychains -d user | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//'; }
+# Set the search list to the paths on stdin, each one argument (never eval).
+set_keychains() {
+  set --
+  while IFS= read -r kc; do
+    [ -n "$kc" ] && set -- "$@" "$kc"
+  done
+  security list-keychains -d user -s "$@"
+}
 if [ -z "$SIGN_ID" ] && [ "${FREEFALL_LOCAL_SIGN:-0}" = 1 ]; then
+  # Read before local-identity.sh: creating its keychain adds it to the list.
+  OLD_KCS="$(keychains)"
+  trap 'printf "%s\n" "$OLD_KCS" | set_keychains' EXIT
   SIGN_ID="$(scripts/local-identity.sh)"
   TIMESTAMP="--timestamp=none"
   SIGN_KC="$HOME/Library/Keychains/freefall-signing.keychain-db"
   # codesign only finds identities on the user's keychain search list, so add
-  # the signing keychain while this script runs and put the list back after.
-  OLD_KCS="$(security list-keychains -d user)"
-  trap 'eval "security list-keychains -d user -s $OLD_KCS"' EXIT
-  eval "security list-keychains -d user -s $OLD_KCS \"\$SIGN_KC\""
+  # the signing keychain while this script runs; the trap puts the list back.
+  printf '%s\n%s\n' "$OLD_KCS" "$SIGN_KC" | set_keychains
 fi
 
 sign() {

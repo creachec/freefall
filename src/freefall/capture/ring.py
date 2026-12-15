@@ -1,4 +1,5 @@
 """Thread-safe ring buffer of timestamped frames with async waiting."""
+
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +15,9 @@ class FrameRing:
         self._lock = threading.Lock()
         self._seq = 0
         self.last_changed_t: float | None = None
+        # Counts frames marked changed. Unlike last_changed_t it never ties
+        # with a clock reading taken just before (coarse clocks on Windows).
+        self.changes = 0
 
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
         with self._lock:
@@ -22,6 +26,7 @@ class FrameRing:
             self._frames.append(frame)
             if frame.changed:
                 self.last_changed_t = frame.t
+                self.changes += 1
         return frame
 
     def latest(self, n: int = 1) -> list[Frame]:

@@ -12,7 +12,14 @@ from freefall.brain import BrainConfig
 from freefall.brain.loop import Brain
 from freefall.brain.prompt import build_context, system_prompt
 from freefall.commands import (
-    GUIDE_VERBS, MUTATING, NORM1000, Command, LineParser, Rejected, parse_all, parse_line,
+    GUIDE_VERBS,
+    MUTATING,
+    NORM1000,
+    Command,
+    LineParser,
+    Rejected,
+    parse_all,
+    parse_line,
 )
 from freefall.clock import SessionClock
 from freefall.act.executor import ExecResult
@@ -90,7 +97,9 @@ def test_ink_lines_parse():
 def test_point_and_ink_use_the_same_grid_scaling_as_other_lines():
     # A 1000 x 500 frame on the 0-1000 grid: x scales by 1, y by 0.5.
     p = LineParser(width=1000, height=500, space=NORM1000)
-    out = p.feed('point 500 500 "Middle"\ncircle 500 500 100\narrow 0 0 999 999\nhighlight 100 100 200 200\nclick 500 500\n')
+    out = p.feed(
+        'point 500 500 "Middle"\ncircle 500 500 100\narrow 0 0 999 999\nhighlight 100 100 200 200\nclick 500 500\n'
+    )
     point, circle, arrow, hl, click = out
     assert (point.args["x"], point.args["y"]) == (click.args["x"], click.args["y"]) == (500, 250)
     assert point.raw == 'point 500 250 "Middle"' and point.as_written == 'point 500 500 "Middle"'
@@ -102,19 +111,43 @@ def test_point_and_ink_use_the_same_grid_scaling_as_other_lines():
 
 # ----------------------------------------------------------- refused in code
 ACTING = [
-    "move 5 5", "click 5 5", "click 5 5 right x2", "double 5 5", "drag 1 1 9 9", "scroll 5 5 0 40",
-    'type "hello"', "press return", "press cmd+a", "hold shift", "release shift", "release all",
-    "hold mouse", "release mouse", "press #1", 'type #1 "Jev"', "focus #1", 'point "Click Search"',
+    "move 5 5",
+    "click 5 5",
+    "click 5 5 right x2",
+    "double 5 5",
+    "drag 1 1 9 9",
+    "scroll 5 5 0 40",
+    'type "hello"',
+    "press return",
+    "press cmd+a",
+    "hold shift",
+    "release shift",
+    "release all",
+    "hold mouse",
+    "release mouse",
+    "press #1",
+    'type #1 "Jev"',
+    "focus #1",
+    'point "Click Search"',
 ]
-SHOWING = ['say "Search is at the top."', 'point 40 18 "Search"', "point #2", "circle 40 18 10",
-           "arrow 10 80 40 18", "highlight 4 10 80 16", "clear", "wait 10", 'note "asked about search"']
+SHOWING = [
+    'say "Search is at the top."',
+    'point 40 18 "Search"',
+    "point #2",
+    "circle 40 18 10",
+    "arrow 10 80 40 18",
+    "highlight 4 10 80 16",
+    "clear",
+    "wait 10",
+    'note "asked about search"',
+]
 
 
 def test_guide_verbs_are_exactly_the_showing_ones():
     t = table(FIELD, SEARCH)
     parsed = [parse_line(line, width=W, height=H, elements=t) for line in ACTING + SHOWING]
     assert all(isinstance(p, Command) for p in parsed)
-    acting, showing = parsed[: len(ACTING)], parsed[len(ACTING):]
+    acting, showing = parsed[: len(ACTING)], parsed[len(ACTING) :]
     assert not {p.verb for p in acting} & GUIDE_VERBS
     assert {p.verb for p in showing} <= GUIDE_VERBS
     assert not GUIDE_VERBS & MUTATING
@@ -146,8 +179,14 @@ def guide_brain(script, elements=None):
             return elements
 
     brain = Brain(
-        provider=FakeProvider(script=script), decider=None, ring=ring, executor=rec, gate=SafetyGate(None),
-        clock=SessionClock(), printer=lambda _: None, elements=Elements() if elements else None,
+        provider=FakeProvider(script=script),
+        decider=None,
+        ring=ring,
+        executor=rec,
+        gate=SafetyGate(None),
+        clock=SessionClock(),
+        printer=lambda _: None,
+        elements=Elements() if elements else None,
         config=BrainConfig(guide=True, dry_run=False, max_turns=3),
     )
     return brain, rec
@@ -212,8 +251,16 @@ def test_prompt_switches_with_guide():
     assert "0-1000 grid" in grid and "pixels in the attached screenshot" not in grid
     # The pointer lane is never offered in Guide.
     assert 'point "Click' not in system_prompt(guide=True, pointer=True)
-    ctx = build_context(task="where?", frame=Frame(b"", W, H, 0), turn=1, max_turns=3, held="none",
-                        confirmed=[], feedback=[], guide=True)
+    ctx = build_context(
+        task="where?",
+        frame=Frame(b"", W, H, 0),
+        turn=1,
+        max_turns=3,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        guide=True,
+    )
     assert "Mode: guide" in ctx and "dry-run" not in ctx
 
 
@@ -223,10 +270,12 @@ def test_where_do_i_search_points_at_the_search_field(monkeypatch):
     client gets a spoken answer and a point at the search field's element
     (snapped from the model's pixels), in mode guide, and no acting line.
     A follow-up keeps the context."""
-    planner = FakeProvider(script=[
-        'say "Type your search in the box at the top."\npoint 30 20 "Search here"\nclick 30 20\n',
-        'say "Then press the Search button."\npoint #2\n',
-    ])
+    planner = FakeProvider(
+        script=[
+            'say "Type your search in the box at the top."\npoint 30 20 "Search here"\nclick 30 20\n',
+            'say "Then press the Search button."\npoint #2\n',
+        ]
+    )
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
 
     async def run():
@@ -247,8 +296,11 @@ def test_where_do_i_search_points_at_the_search_field(monkeypatch):
             assert say["line"] == 'say "Type your search in the box at the top."'
             assert point["line"] == 'point #1 "Search here"' and point["element"] == dict(table="t1", n=1)
             # The target is the field's centre in frame pixels.
-            assert (point["target"]["x"], point["target"]["y"]) == (FIELD["x"] + FIELD["w"] // 2, FIELD["y"] + FIELD["h"] // 2)
-            assert s.acted == []  # nothing acting was acknowledged
+            assert (point["target"]["x"], point["target"]["y"]) == (
+                FIELD["x"] + FIELD["w"] // 2,
+                FIELD["y"] + FIELD["h"] // 2,
+            )
+            assert not s.acted  # nothing acting was acknowledged
 
             await send(ws, "input.text.append", text="and then?")
             for _ in range(2):
@@ -268,6 +320,7 @@ def test_instant_commands_are_refused_in_guide(target):
     Safari" become scroll/open lines that the brain refuses, so no
     computer.commands reaches the client (`until` asserts that) and the user
     gets a plain error."""
+
     async def run():
         async with client(mode="guide", target=target) as (ws, s):
             for text, verb in (("scroll down", "scroll"), ("open Safari", "open")):
@@ -277,7 +330,7 @@ def test_instant_commands_are_refused_in_guide(target):
                 await asyncio.wait_for(s.job, 2)
                 note = s.tasks.notes(s.tasks.list()[-1].id)[-1]
                 assert verb in note and "refused: guide mode never acts" in note, note
-            assert s.acted == [] and s.last_scroll is None
+            assert not s.acted and s.last_scroll is None
 
     asyncio.run(run())
 
@@ -287,7 +340,7 @@ def test_guide_refuses_open_lines_from_act():
         async with client(mode="guide") as (ws, s):
             out = await s.call("act", lines=['open "Safari"', "scroll 10 10 0 40"])
             assert out == ['open "Safari" (refused: guide mode never acts)']  # the batch stops at the first refusal
-            assert s.acted == []
+            assert not s.acted
 
     asyncio.run(run())
 
@@ -296,6 +349,7 @@ def test_confirmations_off_cannot_let_guide_act():
     """A Background-default session switched to Guide, with confirmations
     off and whole-screen capture: acting lines are still refused before the
     safety gate, and nothing reaches the client."""
+
     async def run():
         async with client(mode="background", target=None, modes=["dry-run", "background", "drive", "guide"]) as (ws, s):
             assert s.mode == "background" and s.capture_mode == "screen"
@@ -304,7 +358,7 @@ def test_confirmations_off_cannot_let_guide_act():
             for line in ("click 10 10", "press cmd+delete", 'type "hi"'):
                 out = await s.call("act", lines=[line])
                 assert out == [f"{line} (refused: guide mode never acts)"], out
-            assert s.acted == []
+            assert not s.acted
 
     asyncio.run(run())
 

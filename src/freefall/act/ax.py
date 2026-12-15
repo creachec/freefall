@@ -3,6 +3,7 @@
 Reading needs the Accessibility permission. All calls fail soft (return None)
 so the agent keeps working from pixels when AX is unavailable.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -36,7 +37,12 @@ def _attr(AS, elem, name):
 
 def _describe(AS, elem) -> AXElement:
     out = AXElement(ref=elem)
-    for field, attr in (("role", "AXRole"), ("title", "AXTitle"), ("description", "AXDescription"), ("value", "AXValue")):
+    for field, attr in (
+        ("role", "AXRole"),
+        ("title", "AXTitle"),
+        ("description", "AXDescription"),
+        ("value", "AXValue"),
+    ):
         v = _attr(AS, elem, attr)
         if isinstance(v, (str, int, float)):
             setattr(out, field, str(v))

@@ -82,8 +82,10 @@ final class FakeSink: PCMSink {
     @Test func showingCommandsRunInGuideAndPostNothing() {
         let poster = RecordingPoster()
         let ex = Executor(mode: .guide, poster: poster)
-        let show: [Command] = [.say(text: "hi"), .pointAt(x: 500, y: 250, label: "Here"), .circle(x: 10, y: 10, r: 5),
-                               .arrow(x1: 0, y1: 0, x2: 9, y2: 9), .highlight(x: 1, y: 1, w: 9, h: 9), .clearInk, .note(text: "x"),
+        let show: [Command] = [.say(text: "hi"), .pointAt(x: 500, y: 250, label: "Here"), .draw(DrawSpec(shape: .circle, nums: [10, 10, 5])),
+                               .draw(DrawSpec(shape: .arrow, nums: [0, 0, 9, 9])), .draw(DrawSpec(shape: .highlight, nums: [1, 1, 9, 9])),
+                               .draw(DrawSpec(shape: .pen, nums: [1, 1, 9, 9])), .draw(DrawSpec(shape: .answer, text: "Hi")),
+                               .clearInk, .note(text: "x"),
                                .wait(ms: 0), .inspect(x: 0, y: 0, w: 10, h: 10)]
         for c in show { #expect(ex.execute(c, mapping: m).ok, "\(c)") }
         let p = ex.execute(.pointAt(x: 500, y: 250, label: "Here"), mapping: m)
@@ -123,12 +125,12 @@ final class FakeSink: PCMSink {
             guard let a else { return false }
             return abs(a.minX - b.minX) < 0.01 && abs(a.minY - b.minY) < 0.01 && abs(a.width - b.width) < 0.01 && abs(a.height - b.height) < 0.01
         }
-        let circle = ClientSession.mark(for: .circle(x: 500, y: 250, r: 100), mapping: m)
+        let circle = ClientSession.mark(for: .draw(DrawSpec(shape: .circle, nums: [500, 250, 100])), mapping: m)
         #expect(near(circle?.rect, CGRect(x: 300.3, y: 125.3, width: 100, height: 100)))  // 100 px = 50 pt at 2 px/pt
-        let arrow = ClientSession.mark(for: .arrow(x1: 0, y1: 0, x2: 999, y2: 499), mapping: m)
+        let arrow = ClientSession.mark(for: .draw(DrawSpec(shape: .arrow, nums: [0, 0, 999, 499])), mapping: m)
         #expect(arrow?.point == CGPoint(x: 599.8, y: 299.8))
-        let hl = ClientSession.mark(for: .highlight(x: 0, y: 0, w: 1000, h: 500), mapping: m)
-        #expect(hl?.rect.map { abs($0.width - 499.5) < 0.2 && abs($0.height - 249.5) < 0.2 } == true)
+        let hl = ClientSession.mark(for: .draw(DrawSpec(shape: .highlight, nums: [0, 0, 1000, 500])), mapping: m)
+        #expect(hl?.rect.map { abs($0.width - 500) < 0.2 && abs($0.height - 250) < 0.2 && abs($0.minX - 100) < 0.2 } == true)
         // `point #N` lands on the element's frame, read again on the client.
         let area = CGRect(x: 200, y: 100, width: 80, height: 20)
         let el = ClientSession.mark(for: .pointElement(n: 1, label: "Search"), mapping: m, area: area, at: CGPoint(x: 240, y: 110))
@@ -182,7 +184,7 @@ final class FakeSink: PCMSink {
         for mode: InputMode in [.dryRun, .background, .guide] {
             var cfg = SessionConfig()
             cfg.mode = mode
-            cfg.speech = SpeechSettings(engine: .openai)  // the cloud voice picked, but there is no key
+            cfg.speech = SpeechSettings(enabled: true, engine: .openai)  // the cloud voice picked, but there is no key
             cfg.speechKey = { nil }
             let s = ClientSession(config: cfg)
             #expect(s.speaker is SystemSpeech, "no key: the on-device voice, mode \(mode)")
@@ -198,11 +200,14 @@ final class FakeSink: PCMSink {
             s.handle(sayEnvelope("after stop"))
             #expect(fake.spoken.count == 2)  // stopped sessions stay quiet until the next request
         }
-        // Voice off: no engine at all. Default settings: the on-device voice.
+        // Voice off, and default settings (spoken replies are opt-in): no engine at all.
         #expect(Speech.make(SpeechSettings(enabled: false), openAIKey: { "k" }) == nil)
-        #expect(Speech.make(SpeechSettings(), openAIKey: { "k" }) is SystemSpeech)
-        #expect(Speech.make(SpeechSettings(engine: .openai), openAIKey: { "  " }) is SystemSpeech)
-        #expect(Speech.make(SpeechSettings(engine: .openai, voice: "nova"), openAIKey: { "k" }) is OpenAISpeech)
+        #expect(Speech.make(SpeechSettings(), openAIKey: { "k" }) == nil)
+        #expect(!SpeechSettings().enabled)
+        // Turned on: the on-device voice, or the cloud voice with a key.
+        #expect(Speech.make(SpeechSettings(enabled: true), openAIKey: { "k" }) is SystemSpeech)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai), openAIKey: { "  " }) is SystemSpeech)
+        #expect(Speech.make(SpeechSettings(enabled: true, engine: .openai, voice: "nova"), openAIKey: { "k" }) is OpenAISpeech)
         // freefall-client and other configs without speech stay silent.
         #expect(ClientSession(config: SessionConfig()).speaker == nil)
     }

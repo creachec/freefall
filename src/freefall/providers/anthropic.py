@@ -1,4 +1,5 @@
 """Anthropic Messages API (streaming SSE) over httpx."""
+
 from __future__ import annotations
 
 from typing import AsyncIterator, Sequence

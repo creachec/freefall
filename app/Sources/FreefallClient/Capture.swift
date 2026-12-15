@@ -160,12 +160,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         case .display:
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
-            if options.includeOwnWindows {
-                filter = SCContentFilter(display: scDisplay, excludingWindows: [])
-            } else {
-                let own = content.applications.filter { $0.processID == me }
-                filter = SCContentFilter(display: scDisplay, excludingApplications: own, exceptingWindows: [])
-            }
+            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
+            followDrawLayer(scDisplay)
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
@@ -293,7 +289,42 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         return display
     }
 
+    /// The whole display, with Freefall's own windows left out except the
+    /// drawing layer while the model may see its drawings (OwnWindowFilter).
+    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> SCContentFilter {
+        let layer = OwnWindows.drawLayer()
+        let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
+        switch choice {
+        case .excludeApp(let except):
+            let own = content.applications.filter { $0.processID == me }
+            let keep = content.windows.filter { except.contains($0.windowID) }
+            return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
+        case .excludeWindows(let ids):
+            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
+        }
+    }
+
+    var drawObserver: NSObjectProtocol?
+
+    /// The drawing panels were rebuilt or the user hid or showed them to the
+    /// model: rebuild the filter of a running full-display capture.
+    func followDrawLayer(_ d: SCDisplay) {
+        guard drawObserver == nil else { return }
+        let includeOwn = options.includeOwnWindows
+        drawObserver = NotificationCenter.default.addObserver(forName: DrawOverlayController.windowsChanged, object: nil,
+                                                              queue: .main) { [weak self] _ in
+            guard let self, let s = self.stream else { return }
+            Task {
+                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                else { return }
+                let me = ProcessInfo.processInfo.processIdentifier
+                try? await s.updateContentFilter(Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me))
+            }
+        }
+    }
+
     public func stop() {
+        if let o = drawObserver { NotificationCenter.default.removeObserver(o); drawObserver = nil }
         stopLock.lock()
         _stopped = true
         stopLock.unlock()

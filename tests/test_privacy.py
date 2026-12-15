@@ -37,6 +37,7 @@ def test_frame_guard_checks_window_rects_and_fails_closed():
     assert not g(jpeg(app_only))  # tripped: every later frame is refused too
     assert not FrameGuard([])(jpeg(app_only))  # no window rects: nothing passes
 
+
 def test_tripped_guard_ends_live_and_refuses_a_new_one():
     import asyncio
 
@@ -57,11 +58,13 @@ def test_tripped_guard_ends_live_and_refuses_a_new_one():
     ended, live, newest, err = asyncio.run(run())
     assert ended and live is None and newest is None and "guard tripped" in err
 
+
 def test_frame_guard_drops_new_sizes_until_it_learns_their_rects():
     g = FrameGuard([[250, 150, 130, 130]], size=(800, 600))
     assert not g(jpeg(app_only)) and g.unknown == (400, 300) and g.held == 1 and not g.tripped
     g.learn([400, 300], [[250, 150, 130, 130]])
     assert g.unknown is None and g(jpeg(app_only)) and not g(jpeg(whole_screen))
+
 
 def test_frames_held_over_two_seconds_trip_the_guard(monkeypatch):
     import freefall.privacy as privacy
@@ -74,6 +77,7 @@ def test_frames_held_over_two_seconds_trip_the_guard(monkeypatch):
     assert not g(jpeg(app_only)) and not g.tripped and not g.held_too_long()
     now[0] += 1.0  # 2.5 s held in a row, no new frame needed to notice
     assert g.held_too_long() and "held" in g.tripped and g.held == 2
+
 
 def test_a_passing_frame_resets_the_held_streak(monkeypatch):
     import freefall.privacy as privacy
@@ -88,6 +92,7 @@ def test_a_passing_frame_resets_the_held_streak(monkeypatch):
     now[0] += 1.5
     assert not g.held_too_long()
 
+
 def test_session_drops_guarded_frames_before_the_ring():
     from freefall.config import Config
     from freefall.server.session import HEADER, Session
@@ -100,6 +105,7 @@ def test_session_drops_guarded_frames_before_the_ring():
     s.media(HEADER.pack(1, 0.0, 3) + jpeg(app_only))
     assert s.ring.newest().seq == 1  # the leaking frame and everything after it never stored
     assert s.frame_guard.blocked == 2 and s.frame_guard.tripped
+
 
 def test_other_apps_in_frame_fail():
     box = box_around([(260, 160, 100, 20), (260, 240, 40, 20)], 20, 20)

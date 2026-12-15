@@ -9,6 +9,7 @@ Adapter convention: each backend module exposes
 string after the first colon (for "structured:openrouter:x/y" it is
 "openrouter:x/y").
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -97,10 +98,7 @@ def step_done() -> Question:
     return Question(
         name="step_done",
         kind="predicate",
-        instructions=(
-            "Looking at the latest screenshot, has the expected effect described in the "
-            "text happened?"
-        ),
+        instructions=("Looking at the latest screenshot, has the expected effect described in the text happened?"),
     )
 
 

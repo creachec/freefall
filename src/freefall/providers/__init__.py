@@ -1,4 +1,5 @@
 """Provider registry: "vendor:model" -> Provider instance (lazy imports)."""
+
 from __future__ import annotations
 
 import importlib
@@ -23,6 +24,8 @@ VENDORS: dict[str, str] = {
     "gemini-live": "gemini_live",
     "gemini-computer-use": "gemini_computer_use",
     "openrouter": "openrouter",
+    "deepseek": "deepseek",
+    "vercel": "vercel",
     "openai-compatible": "openai_compatible",
     "ollama": "openai_compatible",
     "lmstudio": "openai_compatible",

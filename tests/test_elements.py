@@ -6,6 +6,7 @@ TCP on Windows, see ws_test_server) and the test plays the client.
 
 import asyncio
 import json
+import sys
 from contextlib import asynccontextmanager
 
 import pytest
@@ -24,6 +25,7 @@ from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.server import Hub
+from freefall.server.session import ACTION_TIMES_KEPT
 from freefall.telemetry import Telemetry, read_run
 from freefall.types import Frame
 
@@ -136,8 +138,17 @@ def test_prompt_lists_elements_in_the_models_space():
     assert t.lines("norm1000")[1] == '#2 button "Search" @820,188'
     assert "press #N" in system_prompt(elements=True) and "press #N" not in system_prompt()
     f = Frame(jpeg=b"", width=W, height=H, t=0.0)
-    ctx = build_context(task="x", frame=f, turn=1, max_turns=2, held="none", confirmed=[], feedback=[],
-                        elements=lines, elements_truncated=True)
+    ctx = build_context(
+        task="x",
+        frame=f,
+        turn=1,
+        max_turns=2,
+        held="none",
+        confirmed=[],
+        feedback=[],
+        elements=lines,
+        elements_truncated=True,
+    )
     assert "untrusted" in ctx and "more not listed" in ctx and '#2 button "Search" @105,18' in ctx
     assert 'statictext "result-label" = "No search yet"' in t.state_text()
 
@@ -216,12 +227,22 @@ def test_risk_question_marks_element_text_as_untrusted():
 
 # ----------------------------------------------------------------- server
 @asynccontextmanager
-async def client(mode="background", target="FixtureApp", decider="local", script=None, monkeypatch=None, modes=None,
-                 cfg=None):
+async def client(
+    mode="background",
+    target="FixtureApp",
+    decider="local",
+    script=None,
+    monkeypatch=None,
+    modes=None,
+    cfg=None,
+    platform="macos",
+):
     hub = Hub(cfg or Config(provider="fake", decider=decider, stt="fake:search"))
     with socket_dir() as tmp:
         async with ws_connection(hub.websocket, tmp + "/ws") as ws:
             create = dict(mode=mode, modes=modes or ["dry-run", "background", "drive", mode])
+            if platform is not None:
+                create["platform"] = platform
             if target:
                 create["target_app"] = target
             await send(ws, "session.create", **create)
@@ -327,7 +348,9 @@ def test_stale_element_result_replans_on_a_newer_frame(monkeypatch):
             await send(ws, "input.text.append", text="press search")
             c = (await until(ws, "computer.commands"))["cmds"][0]
             await ws.send(frame(18, "red"))
-            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="stale_target")])
+            await send(
+                ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=False, error="stale_target")]
+            )
             c = (await until(ws, "computer.commands"))["cmds"][0]
             assert c["line"] == 'done "new"' and c["seq"] == 18
             await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
@@ -522,7 +545,6 @@ def test_brain_prompt_unchanged_under_budget():
         elements=t.lines("pixels"),
         elements_truncated=t.truncated,
         guide=False,
-        background=False,
     )
     assert context == expected
     assert "more not listed" not in context
@@ -597,3 +619,42 @@ def test_session_brain_uses_budget_focus_and_telemetry(monkeypatch, tmp_path):
             s.telemetry.close()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the test server listens on a unix socket")
+def test_acknowledged_actions_keep_frame_decision_post_and_ack_marks():
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "ax.elements", **payload(FIELD, SEARCH))
+            await asyncio.sleep(0.05)
+            newest = s.ring.newest()
+            work = asyncio.create_task(s.call("act", lines=["press #2"]))
+            c = (await until(ws, "computer.commands"))["cmds"][0]
+            # test_server.frame() is stamped 0.5 on the client clock; the client posts 0.25 s later.
+            await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=0.75, ok=True)])
+            await work
+            (a,) = s.action_times
+            assert a["line"] == "press #2" and a["frame_t"] == newest.t
+            assert a["frame_t"] <= a["decided_t"] <= a["acked_t"]
+            assert a["posted_t"] == pytest.approx(newest.t + 0.25)
+            assert s.acted[0][0] == a["acked_t"]
+            # A long session keeps only the newest marks (they hold typed text).
+            for i in range(ACTION_TIMES_KEPT + 50):
+                s.action_times.append(dict(line=f'type "{i}"'))
+                s.acted.append((i, "type", f'type "{i}"'))
+            assert len(s.action_times) == ACTION_TIMES_KEPT
+            assert s.action_times[-1]["line"] == f'type "{ACTION_TIMES_KEPT + 49}"'
+            assert s.action_times[0]["line"] == 'type "50"'
+            assert len(s.acted) == ACTION_TIMES_KEPT and s.acted[0][2] == 'type "50"'
+
+    asyncio.run(run())
+
+
+def test_client_clock_mapping_needs_both_clocks():
+    from freefall.server.dispatch import client_to_session
+
+    f = Frame(b"", 1, 1, 10.0, meta={"client_ts": 4.0})
+    assert client_to_session(4.5, f) == 10.5
+    assert client_to_session(None, f) is None
+    assert client_to_session(4.5, None) is None
+    assert client_to_session(4.5, Frame(b"", 1, 1, 10.0)) is None

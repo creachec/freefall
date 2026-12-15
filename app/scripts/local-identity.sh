@@ -8,9 +8,12 @@
 # "on" for the old build). Signed with a fixed certificate, the designated
 # requirement becomes "identifier + certificate" and grants survive rebuilds.
 #
-# The identity lives in its own keychain, never in the login keychain, is
-# usable only by codesign, and never leaves this Mac. It is not a Developer ID:
-# builds signed with it run only here. Remove it with:
+# The identity lives in its own keychain, never in the login keychain, and
+# never leaves this Mac. codesign may use its key without a prompt; any other
+# program needs the keychain password, which is kept in a file only your user
+# account can read (mode 600, in Application Support below), so a program
+# running as you can read it too. It is not a Developer ID: builds signed with
+# it run only here. Remove it with:
 #   security delete-keychain ~/Library/Keychains/freefall-signing.keychain-db
 #   rm "$HOME/Library/Application Support/Freefall/signing-keychain.pass"
 set -eu

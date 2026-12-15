@@ -7,8 +7,20 @@ import SwiftUI
 /// design can be checked against the mock. No brain, no microphone, no prompts.
 enum Shots {
     static var keep: [AnyObject] = []
+    static let suite = "ai.freefall.app.shots"
+
+    /// Sample settings go to a throwaway suite. They used to go to the user's
+    /// own settings: a shot of the dry-run page left the real install on the
+    /// Demo model, which plans and never acts.
+    static func isolateSettings(store given: UserDefaults? = nil) {
+        guard let store = given ?? UserDefaults(suiteName: suite) else { exit(2) }
+        if given == nil { store.removePersistentDomain(forName: suite) }
+        AppState.store = store
+        HistoryStore.enabled = false
+    }
 
     static func run(name: String, argv: [String]) {
+        isolateSettings()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         if let i = argv.firstIndex(of: "--theme"), i + 1 < argv.count {
@@ -17,7 +29,15 @@ enum Shots {
         let state = sample()
         let w: NSWindow
         switch name {
-        case "popover":
+        case "popover", "popover-demo":
+            if name == "popover-demo" {  // the Demo model with a Codex CLI signed in
+                state.provider = "Demo"
+                state.model = "demo"
+                state.status = .off
+                state.tasks = []
+                state.chatgptSignIn = .chatgpt
+                state.keyIsSaved = { _ in false }
+            }
             let host = NSHostingView(rootView: PopoverView(state: state)
                 .background(P.surface)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.popover))
@@ -27,35 +47,11 @@ enum Shots {
             w.isOpaque = false
             w.backgroundColor = .clear
             w.contentView = host
-        case "onboarding-sayhi":
+        case _ where name == "onboarding" || name.hasPrefix("onboarding-"):
+            // onboarding (welcome), onboarding-model, -share, -permissions, -voice, -modes, -try
+            let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))
             w = AppWindows.make("onboarding", state: state)
-            w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .sayHi, replied: true))
-            w.titlebarAppearsTransparent = true
-            w.titleVisibility = .hidden
-        case "onboarding-model", "onboarding-try", "onboarding-instant":
-            w = AppWindows.make("onboarding", state: state)
-            if name == "onboarding-try" {
-                state.provider = "Demo"
-                state.model = "demo"
-                state.demo = .done(planned: 4, said: "This is a dry run. I plan every click and key, and post nothing.")
-            } else if name == "onboarding-instant" {
-                state.provider = "Demo"
-                state.model = "demo"
-                state.demoInstant = true
-                state.demo = .done(planned: 1, said: "")
-            }
-            w.contentViewController = NSHostingController(rootView: OnboardingView(
-                state: state, page: name == "onboarding-model" ? .model : .tryIt))
-            w.titlebarAppearsTransparent = true
-            w.titleVisibility = .hidden
-        case "onboarding-share":
-            w = AppWindows.make("onboarding", state: state)
-            w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .share))
-            w.titlebarAppearsTransparent = true
-            w.titleVisibility = .hidden
-        case "onboarding":
-            w = AppWindows.make("onboarding", state: state)
-            w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, page: .screen))
+            w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, flow: .walked(to: step)))
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
         default:
@@ -83,6 +79,8 @@ enum Shots {
     /// Sample tasks shaped like the design mock. Never saved to disk.
     static func sample() -> AppState {
         let s = AppState.shared
+        s.keyIsSaved = { _ in true }  // the sample has a working model: no Keychain read, no offer
+        s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
         s.status = .connected
         s.label = .waiting
         s.mode = .background

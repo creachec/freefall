@@ -26,7 +26,7 @@ def load():
 def before_move(mod, rel: str) -> str:
     for src, dst in mod.MOVES:
         if rel.startswith(dst + "/"):
-            return src + rel[len(dst):]
+            return src + rel[len(dst) :]
     return rel
 
 

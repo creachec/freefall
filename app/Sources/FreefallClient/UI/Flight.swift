@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// The Drop's flight from S to T: a quadratic Bezier that always arcs over
-/// (up the screen), timed so the click can fire on landing. Coordinates are
+/// (up the screen) to the target of an action. Coordinates are
 /// Quartz global points (Y down). Pure math, unit tested.
 public struct Flight: Equatable, Sendable {
     public var start: CGPoint

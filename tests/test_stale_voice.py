@@ -89,7 +89,11 @@ def test_running_intent_callback_can_receive_final_before_finishing():
             yield SILENCE, RATE
 
         pipeline = VoicePipeline(
-            stt, None, partial_every_s=0, on_intent=on_intent, on_final=lambda _text: final_seen.set(),
+            stt,
+            None,
+            partial_every_s=0,
+            on_intent=on_intent,
+            on_final=lambda _text: final_seen.set(),
         )
         await asyncio.wait_for(pipeline.run(chunks()), 3)
         assert intent_done.is_set()

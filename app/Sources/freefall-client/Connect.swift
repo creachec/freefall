@@ -31,7 +31,7 @@ enum Connect {
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
         if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }
-        cfg.flyBeforeActing = args.flags.contains("overlay")
+        cfg.flyToTargets = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }
         if let t = args.options["pointer-tolerance"] {
             guard let tol = PointerTolerance(rawValue: t) else { fail("--pointer-tolerance takes sensitive, standard or assistive") }
@@ -41,9 +41,9 @@ enum Connect {
         // --tts system|openai|off: speak `say` lines (off by default here).
         switch args.options["tts"] {
         case nil, "off": break
-        case "system": cfg.speech = SpeechSettings(engine: .system)
+        case "system": cfg.speech = SpeechSettings(enabled: true, engine: .system)
         case "openai":
-            cfg.speech = SpeechSettings(engine: .openai)
+            cfg.speech = SpeechSettings(enabled: true, engine: .openai)
             cfg.speechKey = { ProcessInfo.processInfo.environment["OPENAI_API_KEY"] }
         case let t?: fail("unknown --tts '\(t)' (system|openai|off)")
         }

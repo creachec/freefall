@@ -15,6 +15,7 @@ The six clocks for one action (all milliseconds):
 `line_ms` (first token of the line -> newline) is also recorded because it
 shows how long the model took to write the command itself.
 """
+
 from __future__ import annotations
 
 import time
@@ -83,18 +84,21 @@ class ActionTiming:
             v = c[name]
             return f"{short}={'-' if v is None else f'{v:.0f}'}"
 
-        return " ".join(
-            [
-                f("observation", "obs"),
-                f("transport", "net"),
-                f("inference", "inf"),
-                f("line", "line"),
-                f("dispatch", "disp"),
-                f("app_response", "app"),
-                f("feedback", "fb"),
-                f("total", "total"),
-            ]
-        ) + " ms"
+        return (
+            " ".join(
+                [
+                    f("observation", "obs"),
+                    f("transport", "net"),
+                    f("inference", "inf"),
+                    f("line", "line"),
+                    f("dispatch", "disp"),
+                    f("app_response", "app"),
+                    f("feedback", "fb"),
+                    f("total", "total"),
+                ]
+            )
+            + " ms"
+        )
 
     def to_dict(self) -> dict:
         d = asdict(self)
