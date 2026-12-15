@@ -103,6 +103,17 @@ Element ids (this turn lists the app's accessibility elements as #N):
 point #N "label"          (point at element #N; exact, use it whenever the element is in the list)
 """
 
+AX_FAST_PATH_PROMPT = """You are a strict local desktop router. Given the Task and Accessibility Elements (#N):
+1. ONLY if the exact target requested by the Task is explicitly listed in Elements (#N), output ONE line:
+   press #N
+   or
+   type #N "text"
+   or
+   focus #N
+2. In ALL other cases (if the target is NOT listed in Elements, or you are unsure, or visual inspection is needed), output ONLY the single word:
+   NEED_VISION
+Never guess an unrelated element. No explanations, no pipes, no markdown."""
+
 
 def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: bool = False, guide: bool = False) -> str:
     """The planner prompt in the coordinate space the model writes.

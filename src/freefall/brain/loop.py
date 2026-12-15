@@ -31,7 +31,7 @@ from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
-from .prompt import build_context, system_prompt
+from .prompt import AX_FAST_PATH_PROMPT, build_context, system_prompt
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
@@ -65,6 +65,10 @@ class BrainConfig:
     # here with feedback to use `open "App"`, and the rest of that turn is
     # skipped: its typing would land in the target app instead.
     background: bool = False
+    # When an accessibility element table is present, try a text-only turn
+    # (no screenshot) first and fall back to vision on NEED_VISION or any
+    # rejected/invalid line. Cuts latency dramatically for local VLMs.
+    ax_fast_path: bool = False
 
 
 # Shortcuts the system handles, not the app in front (macOS names).
@@ -516,6 +520,30 @@ class Brain:
             timing.app_response_t = f.t
             timing.extra["app_frame_seq"] = f.seq
 
+    async def _try_ax_fast_path(self, context: str, table, frame: Frame) -> str | None:
+        """Attempt a zero-vision turn against the AX element table.
+
+        Returns validated command text (trailing newline) on a hit, or None to
+        fall back to the full vision turn.
+        """
+        fast_msgs = [Message("system", AX_FAST_PATH_PROMPT), Message("user", context)]
+        parts: list[str] = []
+        try:
+            async for chunk in self.provider.stream(fast_msgs, images=(), max_tokens=96):
+                parts.append(chunk)
+                if self.killswitch.stopped or self.interrupted.is_set():
+                    return None
+        except Exception:
+            return None
+        candidate = "".join(parts).strip()
+        if not candidate or "NEED_VISION" in candidate.upper():
+            return None
+        probe = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table)
+        parsed = probe.feed(candidate + "\n") + probe.flush()
+        if parsed and not any(isinstance(item, Rejected) for item in parsed):
+            return candidate + "\n"
+        return None
+
     # ------------------------------------------------------------------- turn
     async def _turn(self, turn: int) -> tuple[int, bool]:
         """Run one planner turn. Returns (#commands, stopped_early)."""
@@ -555,17 +583,27 @@ class Brain:
             background=self.cfg.background,
         )
         self.feedback = []
+        had_extra = bool(self.extra_images)
         images = list(frames) + self.extra_images
         self.extra_images = []
         prompt = system_prompt(self.space, pointer=self.pointer is not None and not self.cfg.guide, elements=bool(table),
                                guide=self.cfg.guide)
         messages = [Message("system", prompt), Message("user", context)]
-        self.print(
-            f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
-            f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
-        )
+        fast_text: str | None = None
+        if self.cfg.ax_fast_path and table and not had_extra and not self.cfg.guide:
+            fast_text = await self._try_ax_fast_path(context, table, frame)
+        if fast_text is not None:
+            self.print(
+                f"turn {turn}: fast-path (AX text-only, {len(table)} elements, "
+                f"{1000 * (self.clock.now() - request_t):.0f} ms) -> {self.provider.name}"
+            )
+        else:
+            self.print(
+                f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
+                f"{frame.width}x{frame.height}, {len(frame.jpeg) // 1024} KB -> {self.provider.name}"
+            )
         self._log("turn", turn=turn, frame_seq=frame.seq, frame_t=frame.t, request_t=request_t, context=context,
-                  elements=len(table) if table else 0)
+                  elements=len(table) if table else 0, fast_path=fast_text is not None)
 
         parser = LineParser(width=frame.width, height=frame.height, space=self.space, elements=table if table else None)
         queue: asyncio.Queue = asyncio.Queue()
@@ -594,7 +632,11 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        async def _fast_iter():
+            assert fast_text is not None
+            yield fast_text
+
+        stream = _fast_iter() if fast_text is not None else self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []

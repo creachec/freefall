@@ -428,6 +428,7 @@ class Session:
                 coordinate_space=cfg.coordinate_space,
                 guide=guide,
                 background=self.mode == "background",
+                ax_fast_path=cfg.ax_fast_path,
             ),
         )
         state_hint = {k: v for k, v in self.state.items() if k != "drive_consent"}
