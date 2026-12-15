@@ -46,6 +46,11 @@ pub trait Capture {
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String>;
+    /// Whether the underlying OS capture has delivered a new frame since the
+    /// last grab. Defaults to true so polling backends always refresh.
+    fn has_pending_frame(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,6 +76,15 @@ pub trait Input {
     /// Post events. Background mode delivers to `target` only (no pointer
     /// takeover); drive mode posts system input. Returns `observed.via`.
     fn post(&mut self, events: &[PlannedEvent], mode: Mode, target: Option<TargetBinding>) -> Result<&'static str, String>;
+    /// Release any keys or mouse buttons currently held by the agent (on
+    /// Esc twice, user takeover, or session drop). Returns released names.
+    fn release_all(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Open an app, known folder, or safe http(s) URL. Returns `observed.via`.
+    fn open(&mut self, _target: &str, _mode: Mode) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
 }
 
 /// Local plain-text replies. Only the one-shot CLI waits for playback, after

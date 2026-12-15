@@ -17,7 +17,7 @@ use crate::backend::{Backends, Capture};
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::safety::{UserEvent, UserEventKind};
+use crate::safety::{ConfirmPolicy, UserEvent, UserEventKind};
 use crate::session::{Client, ClientConfig};
 use crate::transport::{Transport, WsTransport};
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,6 +35,9 @@ pub struct Args {
     pub fake: bool,
     pub seconds: u64,
     pub tts: Option<Tts>,
+    pub allow_drive: bool,
+    pub confirm: ConfirmPolicy,
+    pub frame_interval_ms: u64,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -46,6 +49,9 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         tts: None,
+        allow_drive: false,
+        confirm: ConfirmPolicy::Deny,
+        frame_interval_ms: 100,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -57,6 +63,21 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--allow-drive" => a.allow_drive = true,
+            "--confirm" => {
+                a.confirm = match value()?.as_str() {
+                    "allow" => ConfirmPolicy::Approve,
+                    "deny" => ConfirmPolicy::Deny,
+                    _ => return Err("confirm is allow or deny".into()),
+                };
+            }
+            "--frame-interval-ms" => {
+                let ms: u64 = value()?.parse().map_err(|_| "frame-interval-ms must be a number")?;
+                if !(16..=5000).contains(&ms) {
+                    return Err("frame-interval-ms must be between 16 and 5000".into());
+                }
+                a.frame_interval_ms = ms;
+            }
             "--tts" => {
                 a.tts = Some(match value()?.as_str() {
                     "system" => Tts::System,
@@ -68,8 +89,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    if a.mode == Mode::Drive && !a.allow_drive {
+        return Err("drive mode needs explicit consent (--allow-drive) and active input hooks".into());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -77,7 +98,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background] [--private NAME] [--seconds N] [--tts system|off]";
+pub const USAGE: &str = "usage: [--fake] [--brain URL] [--text TEXT] [--mode dry-run|background|drive] [--allow-drive] [--confirm allow|deny] [--private NAME] [--seconds N] [--frame-interval-ms N] [--tts system|off]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding { pid: 4242, start_time: 1 };
@@ -110,12 +131,38 @@ pub fn main(
     system_speech: fn() -> Option<Box<dyn crate::backend::Speech>>,
     poll_escape: impl FnMut(bool) -> usize,
 ) -> i32 {
+    main_with_monitor(client_name, real, system_speech, poll_escape, |_drive| Ok(Box::new(|_| Vec::new())))
+}
+
+/// Entry point allowing platform clients to attach a real OS low-level input
+/// monitor (e.g. WH_KEYBOARD_LL + WH_MOUSE_LL on Windows) required for Drive mode.
+pub type EventPoller = Box<dyn FnMut(Instant) -> Vec<UserEvent>>;
+
+pub fn main_with_monitor(
+    client_name: &str,
+    real: fn() -> Result<Backends, String>,
+    system_speech: fn() -> Option<Box<dyn crate::backend::Speech>>,
+    poll_escape: impl FnMut(bool) -> usize,
+    make_monitor: impl FnOnce(bool) -> Result<EventPoller, String>,
+) -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let a = match parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
             return 2;
+        }
+    };
+    let require_hooks = !a.fake && a.mode == Mode::Drive;
+    let poll_events = if a.fake {
+        Box::new(|_: Instant| Vec::new()) as EventPoller
+    } else {
+        match make_monitor(require_hooks) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{e}");
+                return 2;
+            }
         }
     };
     let backends = if a.fake {
@@ -129,12 +176,13 @@ pub fn main(
             }
         }
     };
-    match run_with_speech(
+    match run_with_events(
         client_name,
         &a,
         backends,
         system_speech,
         poll_escape,
+        poll_events,
         |line| println!("{line}"),
     ) {
         Ok(()) => 0,
@@ -176,7 +224,20 @@ pub fn run_with_speech(
     a: &Args,
     backends: Backends,
     system_speech: impl FnOnce() -> Option<Box<dyn crate::backend::Speech>>,
+    poll_escape: impl FnMut(bool) -> usize,
+    print: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_events(client_name, a, backends, system_speech, poll_escape, |_| Vec::new(), print)
+}
+
+/// Full runner with both speech/console Escape polling and OS input monitor events.
+pub fn run_with_events(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
+    system_speech: impl FnOnce() -> Option<Box<dyn crate::backend::Speech>>,
     mut poll_escape: impl FnMut(bool) -> usize,
+    mut poll_events: impl FnMut(Instant) -> Vec<UserEvent>,
     mut print: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client will immediately abandon.
@@ -185,6 +246,8 @@ pub fn run_with_speech(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = a.mode == Mode::Drive && a.allow_drive;
+    cfg.confirm = a.confirm;
     if let Some(name) = &a.private {
         cfg.scope = private_scope(name, backends.capture.as_ref())?; // before anything is sent
     }
@@ -198,12 +261,15 @@ pub fn run_with_speech(
     let Some(text) = &a.text else { return Ok(()) };
     c.send_text(text)?;
     let start = Instant::now();
+    let refresh = Duration::from_millis(a.frame_interval_ms);
     let outcome = wait_for_task(
         &mut c,
         Some(text.as_str()),
         Duration::from_secs(a.seconds),
+        refresh,
         enabled,
         &mut poll_escape,
+        &mut poll_events,
         || start.elapsed(),
     );
     for r in &c.results {
@@ -221,6 +287,9 @@ pub fn run_with_speech(
         // A stalled audio device must not keep the CLI alive forever.
         let limit = Instant::now() + Duration::from_secs(120);
         while Instant::now() < limit && c.speaking() {
+            for ev in poll_events(c.started_at()) {
+                let _ = c.on_user_event(ev);
+            }
             if escapes(&mut c, poll_escape(true)).is_err()
                 || c.stopped()
                 || c.poll_speech(Duration::from_millis(10)).is_err()
@@ -232,12 +301,15 @@ pub fn run_with_speech(
     outcome
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     request_text: Option<&str>,
     budget: Duration,
+    refresh_interval: Duration,
     speech_enabled: bool,
     poll_escape: &mut impl FnMut(bool) -> usize,
+    poll_events: &mut impl FnMut(Instant) -> Vec<UserEvent>,
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
@@ -246,6 +318,12 @@ fn wait_for_task<T: Transport>(
         if remaining.is_zero() {
             break;
         }
+        for ev in poll_events(c.started_at()) {
+            c.on_user_event(ev)?;
+            if c.stopped() {
+                return Err("task stopped".into());
+            }
+        }
         let playing = c.speaking();
         if speech_enabled {
             escapes(c, poll_escape(playing))?;
@@ -253,9 +331,14 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Err("task stopped".into());
         }
-        let step = if playing { Duration::from_millis(10) } else { Duration::from_millis(200) };
-        if let Some(BrainEvent::TaskUpdated(t)) = c.pump(remaining.min(step))?
-            && c.current_task(&t, request_text)
+        let step = if playing {
+            Duration::from_millis(10)
+        } else {
+            refresh_interval.min(Duration::from_millis(50))
+        };
+        let ev = c.pump(remaining.min(step))?;
+        if let Some(BrainEvent::TaskUpdated(t)) = &ev
+            && c.current_task(t, request_text)
         {
             match t.state.as_str() {
                 "done" => return Ok(()),
@@ -271,9 +354,15 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
-            c.capture_once()?;
-            last_frame = elapsed();
+        // Immediately ship a fresh frame after executing commands if the screen changed,
+        // otherwise check on the configured low-latency refresh cadence.
+        let acted = matches!(ev, Some(BrainEvent::Commands(_)));
+        if acted || now.saturating_sub(last_frame) >= refresh_interval {
+            if c.capture_if_changed()? {
+                last_frame = elapsed();
+            } else if !acted {
+                last_frame = now;
+            }
         }
     }
     Err(TASK_TIMEOUT.into())
@@ -311,7 +400,17 @@ mod tests {
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
             let mut no_esc = |_| 0;
-            let outcome = wait_for_task(&mut c, Some("test"), budget, false, &mut no_esc, || clock.next().unwrap_or(budget));
+            let mut no_ev = |_| Vec::new();
+            let outcome = wait_for_task(
+                &mut c,
+                Some("test"),
+                budget,
+                Duration::from_secs(1),
+                false,
+                &mut no_esc,
+                &mut no_ev,
+                || clock.next().unwrap_or(budget),
+            );
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -396,6 +495,9 @@ mod tests {
         assert_eq!((a.mode, a.fake, a.brain.as_str()), (Mode::DryRun, true, DEFAULT_BRAIN_URL));
         assert!(parse_args(&s(&["--text", "  "])).is_err());
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        let drive = parse_args(&s(&["--mode", "drive", "--allow-drive", "--frame-interval-ms", "50"])).unwrap();
+        assert_eq!((drive.mode, drive.allow_drive, drive.frame_interval_ms), (Mode::Drive, true, 50));
+        assert!(parse_args(&s(&["--frame-interval-ms", "5"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert_eq!(parse_args(&s(&["--mode", "background", "--private", "FixtureApp"])).unwrap().private.as_deref(), Some("FixtureApp"));

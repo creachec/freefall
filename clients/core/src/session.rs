@@ -113,8 +113,22 @@ impl<T: Transport> Client<T> {
         self.started.elapsed().as_secs_f64()
     }
 
+    pub fn started_at(&self) -> Instant {
+        self.started
+    }
+
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// Capture only when no frame has been sent yet or the OS backend reports
+    /// a fresh frame waiting. Keeps fast polling loops near-zero cost when idle.
+    pub fn capture_if_changed(&mut self) -> Result<bool, String> {
+        if self.frames.is_empty() || self.b.capture.has_pending_frame() {
+            self.capture_once()
+        } else {
+            Ok(false)
+        }
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -410,9 +424,9 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; acting modes
+    /// delegate to the platform backend.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -422,7 +436,8 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let via = self.b.input.open(name, self.cfg.mode)?;
+        Ok(json!({ "via": via }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -487,7 +502,8 @@ impl<T: Transport> Client<T> {
             }
         };
         self.stop_speech();
-        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released: Vec::new() };
+        let released = self.b.input.release_all();
+        let nack = InputNack { scope, cmd_ids: self.in_flight.clone(), released };
         self.send(ev::INPUT_NACK, &nack)?;
         Ok(d)
     }
@@ -507,6 +523,7 @@ impl<T: Transport> Client<T> {
 
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
+        let _ = self.b.input.release_all();
         self.stop_speech();
     }
 }

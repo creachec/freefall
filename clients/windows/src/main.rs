@@ -12,7 +12,7 @@ fn main() {
     }
     #[cfg(windows)]
     let mut escape = escape::Escape::default();
-    std::process::exit(freefall_client_core::runner::main(
+    std::process::exit(freefall_client_core::runner::main_with_monitor(
         freefall_windows::CLIENT_NAME,
         freefall_windows::real_backends,
         freefall_windows::speech::system,
@@ -20,5 +20,6 @@ fn main() {
         |playing| escape.poll(playing),
         #[cfg(not(windows))]
         |_| 0,
+        freefall_windows::input_monitor,
     ));
 }

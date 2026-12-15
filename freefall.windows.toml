@@ -1,0 +1,35 @@
+# Freefall Windows — Ultra-Low-Latency Preset
+#
+# Use with:
+#   freefall serve --config freefall.windows.toml
+#   freefall mcp --config freefall.windows.toml
+#   freefall run --config freefall.windows.toml --text "..."
+
+# Fastest Gemini 4 model (PR #179 sets thinkingLevel = "low" automatically).
+# Alternatives:
+#   "openrouter:deepseek/deepseek-v4.1-flash-1214"  (PR #181 routes by throughput)
+#   "gemini:gemini-3.8-flash"                       (PR #179 sets thinkingLevel = "low")
+#   "fake:demo"                                     (offline dry-run, no key needed)
+provider = "gemini:gemini-4-hydrogen"
+
+# Offline heuristic decider avoids extra LLM round-trips on every step.
+decider = "local"
+
+# Live mode (optional): "gemini-live:gemini-4-live" or "local" (PR #202 speculative KV prefill)
+live_provider = "gemini-live:gemini-4-live"
+
+# PR #65: try zero-vision text-only turn against UI Automation elements (#N)
+# before encoding and sending a screenshot (~240 ms vs 0.8-3 s).
+ax_fast_path = true
+
+# PR #187: rank & keep the 40 most relevant UIA elements per turn to minimize TTFT.
+element_budget = 40
+
+# Keep only 1 fresh frame per turn and compact output budget for fast streaming.
+frames_per_turn = 1
+max_tokens = 400
+app_response_timeout_s = 0.8
+
+# Safety: check mutating commands, keep confirmations enabled for irreversible actions.
+risk_check = "mutating"
+confirmations = true

@@ -29,7 +29,12 @@ pub mod capture;
 #[cfg(windows)]
 pub mod capture_win;
 pub mod diag;
+#[cfg(windows)]
+pub mod hook_win;
+#[cfg(windows)]
+pub mod input_win;
 pub mod keys;
+pub mod open;
 pub mod proc;
 pub mod speech;
 pub mod uia;
@@ -57,16 +62,37 @@ impl Input for NoInput {
     }
 }
 
-/// The Windows backends: capture, UI Automation and process identity. Input
-/// is not built yet ([`NoInput`]).
+/// The Windows backends: WGC capture, UI Automation, SendInput (Drive mode +
+/// safe `open`) and process identity.
 #[cfg(windows)]
 pub fn real_backends() -> Result<Backends, String> {
     Ok(Backends {
         capture: Box::new(capture_win::WinCapture::new()?),
         ax: Box::new(uia_win::UiaAccessibility::new()?),
-        input: Box::new(NoInput),
+        input: Box::new(input_win::WinInput::new()),
         probe: Box::new(proc::WinProbe),
     })
+}
+
+/// Start the global low-level Windows input hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`)
+/// for double-Escape kill switch and Drive-mode user takeover. When `required` is
+/// true (Drive mode), hook failure fails closed.
+#[cfg(windows)]
+pub fn input_monitor(required: bool) -> Result<freefall_client_core::runner::EventPoller, String> {
+    match hook_win::WinInputMonitor::start() {
+        Ok(mon) => Ok(Box::new(move |started| mon.drain(started))),
+        Err(e) if required => Err(format!("Drive mode refused without active safety hooks: {e}")),
+        Err(_) => Ok(Box::new(|_| Vec::new())),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn input_monitor(required: bool) -> Result<freefall_client_core::runner::EventPoller, String> {
+    if required {
+        Err("Windows input hooks only run on Windows".into())
+    } else {
+        Ok(Box::new(|_| Vec::new()))
+    }
 }
 
 #[cfg(not(windows))]

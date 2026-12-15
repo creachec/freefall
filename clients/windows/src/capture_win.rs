@@ -188,6 +188,10 @@ impl Live {
     fn take(&self) -> Option<Direct3D11CaptureFrame> {
         self.newest.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
+
+    fn has_frame(&self) -> bool {
+        self.newest.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
 }
 
 impl Drop for Live {
@@ -546,6 +550,14 @@ impl Capture for WinCapture {
         };
         let jpeg = self.jpeg.encode(&frame, JPEG_QUALITY)?;
         Ok(Frame { jpeg, width: frame.width, height: frame.height, owner })
+    }
+
+    fn has_pending_frame(&self) -> bool {
+        // Before any stream starts, report true so the first grab initializes WGC.
+        if self.streams.is_empty() {
+            return true;
+        }
+        self.streams.values().any(|s| s.pending || s.closed() || s.live.has_frame())
     }
 }
 
